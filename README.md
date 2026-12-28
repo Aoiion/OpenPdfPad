@@ -27,6 +27,10 @@ python -m pip install -r requirements.txt
 python main.py
 ```
 
+> 仓库只保存矢量源 `assets/app_icon.svg`；首次从源码运行或打包前，请先执行
+> `python scripts/make_icon.py` 生成 `assets/app_icon.ico` 与 `assets/app_icon.png`
+> （样例表单可用 `python scripts/make_sample.py` 重新生成）。
+
 直接打开指定文件：
 
 ```bash
