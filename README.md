@@ -1,0 +1,136 @@
+# OpenPdfPad
+
+一个开源、无授权弹窗、不绑订阅的轻量 PDF 编辑器，**从 Windows 11 适配起步**。
+
+起因很简单：不想再被商业 PDF 软件的授权校验、功能阉割和涨价牵着走。
+
+## 当前版本（v0.4.8）
+
+- **「编辑 PDF」模式（仿 Adobe）**：自动把可修改文字区域渲染成编辑框；单击选中（蓝色边框 + 8 控制点），**拖动框体移动位置**（按住 `Shift` 锁定水平/垂直方向并显示 **Acrobat 式智能对齐参考线**：按其他框边缘/中心吸附 + 绿色贯穿线、端点菱形与间距数值标注），**拖动 8 个控制点可调整编辑框大小**；再次单击编辑框即可多行原位修改文字（`Enter` 换行、`Ctrl+Enter` 提交），按框宽/单元格宽度**自动换行不溢出相邻列**，自动匹配同源完整字体、字号/基线/颜色，保留下划线与表格线，也支持清空为空白
+- **任意 PDF 都能直接填**：自动识别 AcroForm 表单字段与「标签：____」下划线填空位并蓝色高亮，点击就地输入；普通无表单 PDF 也可在空白处直接打字，`Enter` 确认
+- 右侧「编辑属性」面板：字号、文字颜色、左/中/右对齐、显示/隐藏文本框外框
+- 打开 / 拖放 PDF，缩略图导航，缩放（Ctrl + 滚轮、适应宽度）、页面旋转、插入/删除页
+- **添加文字**（自动识别中文内置字体）、**高亮**、**自由画笔**、**覆盖替换已有文字**
+- 状态栏显示当前工具操作提示
+- 撤销 / 重做（最多 10 步，表单填写同样支持）
+- 保存 / 另存为（写入临时文件后原子替换，避免损坏原件）
+- Windows 11 适配：Follow System 深浅色主题、深色原生标题栏、Mica 云母背景、Per-Monitor V2 高 DPI、原生文件对话框
+
+## 快速开始
+
+需要 Python 3.10+（已在 Windows 11 + Python 3.13 验证）：
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+python -m pip install -r requirements.txt
+python main.py
+```
+
+直接打开指定文件：
+
+```bash
+python main.py "C:\path\to\form.pdf"
+```
+
+打包为独立可执行文件（Windows 11）：
+
+```bash
+python -m pip install -r requirements-dev.txt
+python scripts/build_windows.py
+```
+
+产物位于 `dist\OpenPdfPad.exe`。
+
+构建 Windows 安装程序（含右键菜单集成与卸载程序）：
+
+```bash
+python scripts/build_installer.py
+```
+
+产物位于 `dist\OpenPdfPad-Setup.exe`。安装到当前用户目录 `%LOCALAPPDATA%\Programs\OpenPdfPad`，**无需管理员权限**；自动识别 OneDrive 等重定向后的真实桌面并创建快捷方式，注册 `HKCU` 右键菜单以及「打开方式」列表（`Applications\OpenPdfPad.exe` + `OpenWithList` + `OpenPdfPad.pdf` ProgID）。若某台机器的 Explorer 隐藏了每用户静态右键项，可在安装向导勾选「以管理员身份注册到系统右键菜单」（UAC 确认后写入 `HKLM`）。控制面板「应用与功能」中可卸载。
+
+## 快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl+N` / `Ctrl+O` | 新建空白 PDF / 打开 PDF |
+| `Ctrl+S` / `Ctrl+Shift+S` | 保存 / 另存为 |
+| `Ctrl+Z` / `Ctrl+Y` | 撤销 / 重做 |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 放大 / 缩小 / 适应宽度 |
+| `Ctrl+R` | 顺时针旋转当前页 |
+| `Ctrl+Insert` / `Ctrl+Delete` | 插入空白页 / 删除当前页 |
+| 编辑框内 `Enter` / `Esc` | 确认填写 / 取消 |
+| 「添加文字」内 `Shift+Enter` / `Esc` | 换行 / 取消 |
+
+## 技术栈
+
+| 组件 | 选型 | 协议 |
+| --- | --- | --- |
+| GUI | PySide6 (Qt for Python) | LGPL-3.0 |
+| PDF 引擎 | PyMuPDF (fitz) | AGPL-3.0 |
+| 本项目 | OpenPdfPad | **AGPL-3.0-or-later** |
+
+> 由于 PyMuPDF 采用 AGPL-3.0，本项目同样以 AGPL-3.0 开源；若后续需要商业授权，可替换 PDF 引擎或向 Artifex 购买商业许可。
+
+## 目录结构
+
+```
+main.py                  程序入口
+app/
+  constants.py           常量与工具枚举
+  theme.py               Windows 11 主题、DPI、DWM 效果
+  resources.py           资源路径（兼容打包）
+  pdf_document.py        纯 PDF 核心层（加载/编辑/撤销/保存）
+  canvas.py              页面画布与鼠标交互
+  main_window.py         主窗口与工具栏
+installer/
+  win_install.py         注册表右键菜单、打开方式、快捷方式、卸载项
+  setup.py               安装向导
+  uninstall.py           卸载程序
+  admin_register.py      可选的管理员系统右键菜单注册助手
+assets/
+  app_icon.svg / .ico    应用图标
+tests/
+  test_pdf_document.py   核心层单元测试
+scripts/
+  make_icon.py           生成多尺寸 ICO
+  build_windows.py       PyInstaller 打包脚本
+  build_installer.py     安装程序构建脚本
+```
+
+## 路线图
+
+- [x] v0.1.0：Windows 11 基础适配 + 表单填写 + 文字/高亮/画笔/替换 + 撤销重做
+- [x] v0.2.0：表单就地编辑与中文外观流修复、字号/颜色工具栏、紧凑工具栏与操作提示
+- [x] v0.3.0：Adobe 式「编辑 PDF」直接修改任意文字、下划线填空识别、右侧格式面板
+- [x] v0.3.1：修复 Windows 150% 缩放下鼠标坐标错位与内联编辑框未显示的问题，默认最大化窗口、默认仅在悬停时显示文字框
+- [x] v0.4.0：修复原位保存、界面样式与高 DPI 清晰度，重构为 Adobe 式简洁界面
+- [x] v0.4.1：修复编辑时间行误删相邻星期、设计应用图标与任务栏展示、提供 Windows 安装程序与 PDF 右键菜单集成
+- [x] v0.4.2：按原字体精确重绘修改文字（消除字体不一致）、修复 OneDrive 重定向桌面图标与「打开方式」注册、可选管理员系统右键菜单
+- [x] v0.4.3：修复保存字体子集化后再次编辑新汉字出现方框缺字的问题
+- [x] v0.4.4：Adobe 式可拖拽编辑框（选中/8 控制点/拖动移动/Shift 水平垂直对齐参考线/双击编辑），修复再次编辑已有文字时字体被覆盖与下划线填写重叠
+- [x] v0.4.5：严格字符行擦除 + 完整性校验（杜绝误删其他区域与编辑框拆分）、支持清空内容为空白、Acrobat 式智能对齐吸附与间距标注、渲染缓存与 QPixmap 绘制优化（消除卡顿与重复整页重渲染）
+- [x] v0.4.6：逐字符原生行定位擦除 + 目标行残留/非目标行丢失双重回滚校验（彻底修复编辑一栏时其他栏变空）、未压缩撤销快照使单次编辑从约 880ms 降至约 66ms
+- [x] v0.4.7：修复 Windows 高 DPI 下叠加绘制大量半透明虚线框导致页面文字变空白（改为离屏 QImage 合成）、支持拖拽 8 控制点调整编辑框大小、多行自动换行与单元格边界约束
+- [x] v0.4.8：彻底修复选中/拖拽编辑框后其他编辑栏变空白（控制点白色画刷污染后续描边矩形）、内联编辑器按换行自动增高、长文本限制在表格单元格内
+- [ ] v0.5.0：多选文本高亮、批量页操作、自动更新检查
+- [ ] v1.0.0：插件机制 + 多语言（中/英）
+
+## 已知限制
+
+- 「替换文字」采用 redaction（覆盖擦除）+ 重绘的方式，对复杂排版、带底纹或旋转文字的 PDF 可能需要手动微调。
+- 添加文字使用 PyMuPDF 内置 CJK 字体（`china-s`）与西文字体（`helv`），暂不支持自定义字体嵌入。
+- 不处理加密/受密码保护 PDF（v0.3.0 计划支持）。
+
+## 参与贡献
+
+欢迎提 Issue 和 PR。提交前请运行：
+
+```bash
+python -m pytest -q
+```
+
+## 许可证
+
+见 [LICENSE](LICENSE)（AGPL-3.0）。

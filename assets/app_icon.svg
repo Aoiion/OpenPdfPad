@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Fluent-style rounded tile -->
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="#1677F2"/>
+  <!-- subtle diagonal light depth (kept inside the rounded tile) -->
+  <path d="M 48 248 A 200 200 0 0 1 248 48 L 720 48 L 48 720 Z" fill="#4BA8FF" fill-opacity="0.42"/>
+  <rect x="36" y="36" width="952" height="952" rx="212" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="6"/>
+
+  <!-- Soft shadow behind document -->
+  <path d="M 256 232 Q 256 200 288 200 L 648 200 L 768 320 L 768 808 Q 768 840 736 840 L 288 840 Q 256 840 256 808 Z"
+        fill="#073B8C" fill-opacity="0.30"/>
+
+  <!-- Document sheet -->
+  <path d="M 244 210 Q 244 178 276 178 L 636 178 L 756 298 L 756 786 Q 756 818 724 818 L 276 818 Q 244 818 244 786 Z"
+        fill="#FFFFFF"/>
+  <!-- Folded corner -->
+  <path d="M 636 178 L 636 298 L 756 298 Z" fill="#D7E9FF"/>
+  <path d="M 636 178 L 756 298" fill="none" stroke="#B8D6FA" stroke-width="6" stroke-linejoin="round"/>
+
+  <!-- Text lines -->
+  <g fill="#BBD6F7">
+    <rect x="306" y="366" width="292" height="26" rx="13"/>
+    <rect x="306" y="426" width="380" height="26" rx="13"/>
+    <rect x="306" y="486" width="336" height="26" rx="13"/>
+    <rect x="306" y="546" width="266" height="26" rx="13"/>
+    <rect x="306" y="606" width="350" height="26" rx="13"/>
+    <rect x="306" y="666" width="214" height="26" rx="13"/>
+  </g>
+  <rect x="306" y="736" width="150" height="26" rx="13" fill="#1677F2"/>
+
+  <!-- Editing pencil -->
+  <g transform="rotate(-45 740 700)">
+    <!-- white halo for contrast -->
+    <path d="M 596 700 L 656 668 L 906 668 Q 918 668 918 680 L 918 720 Q 918 732 906 732 L 656 732 Z"
+          fill="none" stroke="#FFFFFF" stroke-width="16" stroke-linejoin="round"/>
+    <!-- wood tip -->
+    <path d="M 596 700 L 656 668 L 656 732 Z" fill="#FFE2AE"/>
+    <path d="M 596 700 L 622 687 L 622 713 Z" fill="#33445E"/>
+    <!-- body + highlight -->
+    <rect x="656" y="668" width="190" height="64" fill="#FFA52E"/>
+    <rect x="656" y="668" width="190" height="22" fill="#FFD166"/>
+    <!-- ferrule + eraser -->
+    <rect x="846" y="668" width="30" height="64" fill="#C6D6EB"/>
+    <line x1="856" y1="668" x2="856" y2="732" stroke="#9DB4D2" stroke-width="4"/>
+    <path d="M 876 668 L 906 668 Q 918 668 918 680 L 918 720 Q 918 732 906 732 L 876 732 Z" fill="#FF7A8A"/>
+  </g>
+</svg>

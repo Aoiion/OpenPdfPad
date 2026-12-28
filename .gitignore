@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+build/
+dist/
+installer_build/
+backups/
+*.spec
+*.tmp
+*.log
+font_obj.pdf
+diag_*.png
+diag_*.py
+diagnose_*.png

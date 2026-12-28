@@ -1,0 +1,234 @@
+"""Windows 11 适配：高 DPI、深浅色主题、Fluent 风格 QSS 与 DWM 云母效果。"""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QApplication
+
+LIGHT_PALETTE = {
+    "bg": "#F3F3F3",
+    "surface": "#FFFFFF",
+    "surface_alt": "#E9E9E9",
+    "toolbar": "#FBFBFB",
+    "border": "#D4D4D4",
+    "text": "#1B1B1B",
+    "muted": "#616161",
+    "accent": "#0067C0",
+    "accent_hover": "#005A9E",
+    "accent_text": "#FFFFFF",
+    "selection": "#CCE4FF",
+    "canvas_bg": "#F0F0F0",
+}
+
+DARK_PALETTE = {
+    "bg": "#202020",
+    "surface": "#2B2B2B",
+    "surface_alt": "#333333",
+    "toolbar": "#252525",
+    "border": "#3F3F3F",
+    "text": "#F5F5F5",
+    "muted": "#A8A8A8",
+    "accent": "#4CC2FF",
+    "accent_hover": "#6BCBFF",
+    "accent_text": "#0B1B26",
+    "selection": "#264F78",
+    "canvas_bg": "#2E2E2E",
+}
+
+QSS_TEMPLATE = """
+QMainWindow, QWidget#root {{
+    background: {bg};
+    color: {text};
+}}
+QMenuBar {{
+    background: {toolbar};
+    color: {text};
+    border-bottom: 1px solid {border};
+    padding: 2px 6px;
+}}
+QMenuBar::item {{
+    background: transparent;
+    padding: 5px 10px;
+    border-radius: 5px;
+}}
+QMenuBar::item:selected {{ background: {surface_alt}; }}
+QMenu {{
+    background: {surface};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 6px;
+}}
+QMenu::item {{ padding: 6px 26px; border-radius: 5px; }}
+QMenu::item:selected {{ background: {selection}; }}
+QToolBar {{
+    background: {toolbar};
+    border-bottom: 1px solid {border};
+    spacing: 3px;
+    padding: 4px 8px;
+}}
+QToolButton, QPushButton {{
+    background: transparent;
+    color: {text};
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 5px 9px;
+    font-size: 13px;
+}}
+QToolButton:hover, QPushButton:hover {{
+    background: {surface_alt};
+    border-color: {border};
+}}
+QToolButton:checked, QPushButton:checked {{
+    background: {accent};
+    color: {accent_text};
+    border-color: {accent};
+}}
+QToolButton:disabled, QPushButton:disabled {{
+    color: {muted};
+    background: transparent;
+    border-color: transparent;
+}}
+QPushButton#primary {{
+    background: {accent};
+    color: {accent_text};
+    border: 1px solid {accent};
+}}
+QPushButton#primary:hover {{ background: {accent_hover}; }}
+QLabel {{ color: {text}; font-size: 13px; }}
+QLabel#muted {{ color: {muted}; }}
+QDockWidget {{
+    titlebar-close-icon: none;
+    color: {text};
+    background: {bg};
+}}
+QDockWidget::title {{
+    background: {toolbar};
+    border-bottom: 1px solid {border};
+    padding: 6px 10px;
+    text-align: left;
+}}
+QListWidget {{
+    background: {surface};
+    color: {text};
+    border: none;
+    outline: none;
+}}
+QListWidget::item {{
+    border-radius: 6px;
+    padding: 6px;
+    margin: 2px 4px;
+}}
+QListWidget::item:selected {{ background: {selection}; }}
+QScrollArea {{ background: {canvas_bg}; border: none; }}
+QWidget#pdfCanvas {{ background: {canvas_bg}; }}
+QStatusBar {{
+    background: {toolbar};
+    color: {muted};
+    border-top: 1px solid {border};
+    font-size: 12px;
+}}
+QStatusBar::item {{ border: none; }}
+QSpinBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit, QComboBox {{
+    background: {surface};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 6px;
+    padding: 4px 6px;
+    selection-background-color: {selection};
+}}
+QLineEdit#widgetEditor, QPlainTextEdit#pageEditor {{
+    background: #FFFFFF;
+    color: #111111;
+    border: 2px solid #1473E6;
+    border-radius: 3px;
+    padding: 1px 4px;
+    font-size: 13px;
+    selection-background-color: #CCE4FF;
+}}
+QPushButton#colorButton {{ color: #111111; font-weight: bold; }}
+QSplitter::handle {{ background: {border}; }}
+QToolTip {{
+    background: {surface};
+    color: {text};
+    border: 1px solid {border};
+    padding: 4px 6px;
+}}
+"""
+
+
+def is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def windows_uses_light_theme() -> bool:
+    """读取 Windows 11 系统应用主题（True=浅色，False=深色）。"""
+    if not is_windows():
+        return True
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            return bool(winreg.QueryValueEx(key, "AppsUseLightTheme")[0])
+    except OSError:
+        return True
+
+
+def enable_dpi_awareness() -> None:
+    """启用 Per-Monitor V2 DPI 感知，避免 Windows 11 缩放下界面发虚。"""
+    if not is_windows():
+        return
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        ctypes.windll.shcore.SetProcessDpiAwarenessContext(-4)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def apply_dwm_window_effects(win_id: int, dark: bool) -> None:
+    """Windows 11 原生深色标题栏 + Mica 云母背景（失败则静默退回普通窗口）。"""
+    if not is_windows() or not win_id:
+        return
+    try:
+        dwm = ctypes.windll.dwmapi
+        immersive = ctypes.c_int(1 if dark else 0)
+        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+        dwm.DwmSetWindowAttribute(
+            win_id, 20, ctypes.byref(immersive), ctypes.sizeof(immersive)
+        )
+        # DWMWA_SYSTEMBACKDROP_TYPE = 38, DWMSBT_MAINWINDOW(Mica) = 2
+        backdrop = ctypes.c_int(2)
+        dwm.DwmSetWindowAttribute(
+            win_id, 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop)
+        )
+    except Exception:
+        pass
+
+
+def apply_theme(app: QApplication, dark: bool) -> None:
+    """应用 Fluent 风格样式表与配套 QPalette（与系统深浅色解耦）。"""
+    app.setStyle("Fusion")
+    palette = DARK_PALETTE if dark else LIGHT_PALETTE
+    qpal = QPalette()
+    qpal.setColor(QPalette.Window, QColor(palette["bg"]))
+    qpal.setColor(QPalette.WindowText, QColor(palette["text"]))
+    qpal.setColor(QPalette.Base, QColor(palette["surface"]))
+    qpal.setColor(QPalette.AlternateBase, QColor(palette["surface_alt"]))
+    qpal.setColor(QPalette.ToolTipBase, QColor(palette["surface"]))
+    qpal.setColor(QPalette.ToolTipText, QColor(palette["text"]))
+    qpal.setColor(QPalette.Text, QColor(palette["text"]))
+    qpal.setColor(QPalette.Button, QColor(palette["toolbar"]))
+    qpal.setColor(QPalette.ButtonText, QColor(palette["text"]))
+    qpal.setColor(QPalette.Highlight, QColor(palette["selection"]))
+    qpal.setColor(QPalette.HighlightedText, QColor(palette["text"]))
+    app.setPalette(qpal)
+    app.setStyleSheet(QSS_TEMPLATE.format(**palette))
