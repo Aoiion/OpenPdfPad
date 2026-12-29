@@ -99,13 +99,16 @@ def download_asset(url: str, target: Path, token: str, expected: dict | None = N
     """用 curl 下载并校验大小/摘要，避免大文件传输被中途截断而静默损坏。"""
     expected_size = (expected or {}).get("size")
     expected_digest = (expected or {}).get("digest", "").split(":", 1)[-1]
+    headers = ["-H", "Accept: application/octet-stream"]
+    # 浏览器直链走 CDN，不携带令牌，避免重定向到对象存储时被拒绝或泄露凭据
+    if url.startswith(API + "/"):
+        headers.extend(["-H", f"Authorization: Bearer {token}"])
     for attempt in range(4):
         result = subprocess.run(
             [
                 "curl", "-fLsS", "--retry", "2", "--retry-delay", "2",
                 "--max-time", "900", "--speed-time", "30", "--speed-limit", "10000",
-                "-H", f"Authorization: Bearer {token}",
-                "-H", "Accept: application/octet-stream",
+                *headers,
                 "-o", str(target), url,
             ],
             check=False,
@@ -243,14 +246,19 @@ def find_reusable_asset(token: str, name: str, skip_tag: str | None) -> tuple[st
     return None
 
 
-def publish(version: str, platforms: list[str], tag: str | None, dry_run: bool) -> int:
+def publish(
+    version: str, platforms: list[str], tag: str | None, dry_run: bool,
+    allow_partial: bool = False,
+) -> int:
     token = git_token()
     tag = tag or f"v{version}"
     release = get_release(token, tag)
     existing = {a["name"]: a for a in (release or {}).get("assets", [])}
-    # 每个 Release 始终包含双平台全部安装包：本次迭代的平台用本地构建，
+    # 默认每个 Release 始终包含双平台全部安装包：本次迭代的平台用本地构建，
     # 未在本机构建的另一端自动从最近 Release 复用，避免发布页缺包。
-    wanted = {name for platform in ("windows", "macos") for name in PLATFORM_ASSETS[platform]}
+    # 网络受限时可用 --allow-partial 先发布本平台资产，稍后再补齐另一端。
+    scope = platforms if allow_partial else ("windows", "macos")
+    wanted = {name for platform in scope for name in PLATFORM_ASSETS[platform]}
     to_upload: list[tuple[str, Path]] = []
     tmp_dir = tempfile.TemporaryDirectory(prefix="oppdf_reuse_")
     try:
@@ -273,7 +281,7 @@ def publish(version: str, platforms: list[str], tag: str | None, dry_run: bool) 
             prev_tag, prev = found
             print("REUSE from", prev_tag, ":", name, prev["size"], "bytes")
             cached = Path(tmp_dir.name) / name
-            download_asset(prev["url"], cached, token, prev)
+            download_asset(prev.get("browser_download_url") or prev["url"], cached, token, prev)
             to_upload.append((name, cached))
 
         if not dry_run and to_upload:
@@ -336,6 +344,7 @@ def main() -> int:
     p_pub = sub.add_parser("publish", help="创建/更新 Release 并上传或复用安装包")
     p_pub.add_argument("--platform", choices=("windows", "macos", "all"), default="all")
     p_pub.add_argument("--tag", help="Release 标签，默认 v<当前版本>")
+    p_pub.add_argument("--allow-partial", action="store_true", help="网络受限时仅发布所选平台资产")
     p_pub.add_argument("--dry-run", action="store_true")
 
     sub.add_parser("status", help="查看版本、本地构建与远端 Release")
@@ -349,7 +358,7 @@ def main() -> int:
         return build_platform(version, target, args.skip_tests)
     if args.cmd == "publish":
         platforms = ["windows", "macos"] if args.platform == "all" else [args.platform]
-        return publish(version, platforms, args.tag, args.dry_run)
+        return publish(version, platforms, args.tag, args.dry_run, args.allow_partial)
     if args.cmd == "status":
         return status()
     return 1
