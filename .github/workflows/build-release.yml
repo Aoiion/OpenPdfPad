@@ -1,0 +1,127 @@
+name: Build & Release (Windows + macOS)
+
+# 同时迭代双平台：推送 vX.Y.Z 标签即可自动在 Windows 与 macOS 各构建一次并合并发布。
+# 单独迭代某一平台：在 Actions 页面手动运行，platform 选择 windows 或 macos，
+# 未构建的另一平台会自动复用上一次 Release 的已验证安装包。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: '本次迭代的平台'
+        required: true
+        default: all
+        type: choice
+        options: [all, windows, macos]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: -r requirements-dev.txt
+      - name: Generate icon
+        run: python scripts/make_icon.py
+      - name: Run tests
+        run: python -m pytest -q
+      - name: Build exe and installer
+        run: |
+          python scripts/build_windows.py
+          python scripts/build_installer.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/OpenPdfPad.exe
+            dist/OpenPdfPad-Setup.exe
+
+  macos:
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --only-binary=:all: -r requirements-dev.txt
+      - name: Generate icns icon
+        run: python scripts/make_icns.py
+      - name: Run tests
+        run: python -m pytest -q
+      - name: Build app and dmg
+        run: python scripts/build_macos.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/OpenPdfPad.dmg
+
+  release:
+    needs: [windows, macos]
+    if: >-
+      always() &&
+      (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+      - name: Determine release tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="v$(python3 -c 'import re; print(re.search(r"__version__\s*=\s*\"([^\"]+)\"", open("app/__init__.py", encoding="utf-8").read()).group(1))')"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+      - name: Reuse unchanged platform assets
+        if: github.event_name == 'workflow_dispatch' && inputs.platform != 'all'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PLATFORM: ${{ inputs.platform }}
+        shell: bash
+        run: |
+          PREV=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName')
+          mkdir -p dist-reuse
+          gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --dir dist-reuse || true
+          if [[ "$PLATFORM" == "windows" && -f dist-reuse/OpenPdfPad.dmg ]]; then
+            mkdir -p dist-artifacts/macos
+            cp dist-reuse/OpenPdfPad.dmg dist-artifacts/macos/
+          elif [[ "$PLATFORM" == "macos" ]]; then
+            mkdir -p dist-artifacts/windows
+            for f in OpenPdfPad.exe OpenPdfPad-Setup.exe; do
+              if [[ -f "dist-reuse/$f" ]]; then cp "dist-reuse/$f" dist-artifacts/windows/; fi
+            done
+          fi
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          FILES=$(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' \) | sort)
+          echo "Publishing $TAG with:"
+          echo "$FILES"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" $FILES --repo "$GITHUB_REPOSITORY" --title "OpenPdfPad $TAG" --generate-notes
+          fi

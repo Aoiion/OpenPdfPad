@@ -1,0 +1,329 @@
+"""多平台迭代与发布编排：支持单独迭代 Windows / macOS，或同时发布双平台安装包。
+
+用法示例：
+    python scripts/release.py bump 0.5.0                 # 同步升级双平台版本号
+    python scripts/release.py build --platform macos     # 只构建当前系统的 macOS 包
+    python scripts/release.py publish --platform macos   # 只发 macOS，自动复用远端 Windows 资产
+    python scripts/release.py publish --platform all     # 确保 Release 同时含双平台安装包
+    python scripts/release.py status                     # 查看版本与远端 Release 资产
+
+跨机器同时打包可直接推送 vX.Y.Z 标签，由 .github/workflows/build-release.yml 自动构建双平台。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REPO = "Aoiion/OpenPdfPad"
+API = "https://api.github.com"
+VERSION_FILE = ROOT / "app" / "__init__.py"
+WIN_INSTALL_FILE = ROOT / "installer" / "win_install.py"
+
+PLATFORM_ASSETS = {
+    "windows": ("OpenPdfPad-Setup.exe", "OpenPdfPad.exe"),
+    "macos": ("OpenPdfPad.dmg",),
+}
+PLATFORM_BUILDS = {
+    "windows": ("scripts/make_icon.py", "scripts/build_windows.py", "scripts/build_installer.py"),
+    "macos": ("scripts/make_icns.py", "scripts/build_macos.py"),
+}
+
+
+def current_platform() -> str:
+    if sys.platform == "win32":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    raise SystemExit("仅支持 Windows 与 macOS 构建")
+
+
+def app_version() -> str:
+    text = VERSION_FILE.read_text(encoding="utf-8")
+    match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    if not match:
+        raise SystemExit("无法从 app/__init__.py 读取版本号")
+    return match.group(1)
+
+
+def git_token() -> str:
+    env = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if env:
+        return env.strip()
+    try:
+        out = subprocess.check_output(
+            ["git", "credential", "fill"],
+            input=b"protocol=https\nhost=github.com\n\n",
+            cwd=ROOT,
+            stderr=subprocess.DEVNULL,
+        ).decode("utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SystemExit("未找到 GitHub 凭据，请设置 GITHUB_TOKEN 或先执行 git push 缓存凭据") from exc
+    for line in out.splitlines():
+        if line.startswith("password="):
+            return line.split("=", 1)[1].strip()
+    raise SystemExit("GitHub 凭据中没有 password（PAT），请更新本机凭据")
+
+
+def api_json(method: str, path: str, token: str, payload: dict | None = None) -> dict | list:
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "OpenPdfPad-release-script",
+    }
+    req = urllib.request.Request(f"{API}{path}", data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as exc:
+        raise SystemExit(f"GitHub API {method} {path} 失败：{exc.code} {exc.reason}") from exc
+
+
+def download_asset(url: str, target: Path, token: str) -> None:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/octet-stream",
+            "User-Agent": "OpenPdfPad-release-script",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=600) as resp, target.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+
+
+def upload_asset(release_id: int, source: Path, name: str, token: str) -> dict:
+    url = f"{API}/repos/{REPO}/releases/{release_id}/assets?name={urllib.parse.quote(name)}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "Content-Type": "application/octet-stream",
+        "User-Agent": "OpenPdfPad-release-script",
+    }
+    req = urllib.request.Request(url, data=source.read_bytes(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        return json.load(resp)
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def version_bump(version: str) -> int:
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise SystemExit("版本号格式应为 X.Y.Z，例如 0.5.0")
+    for path, pattern in (
+        (VERSION_FILE, r'(__version__\s*=\s*")[^"]+(")'),
+        (WIN_INSTALL_FILE, r'(APP_VERSION\s*=\s*")[^"]+(")'),
+    ):
+        text = path.read_text(encoding="utf-8")
+        new_text, count = re.subn(pattern, lambda m: m.group(1) + version + m.group(2), text, count=1)
+        if count != 1:
+            raise SystemExit(f"未能在 {path} 找到版本号定义")
+        path.write_text(new_text, encoding="utf-8")
+        print("updated:", path, "->", version)
+    return 0
+
+
+def release_dir(version: str, platform: str) -> Path:
+    return ROOT / "dist" / "releases" / f"v{version}" / platform
+
+
+def manifest_path(version: str, platform: str) -> Path:
+    return release_dir(version, platform) / "manifest.json"
+
+
+def run_step(cmd: list[str]) -> None:
+    print("RUN:", " ".join(cmd), flush=True)
+    subprocess.run(cmd, cwd=ROOT, check=True)
+
+
+def build_platform(version: str, platform: str, skip_tests: bool) -> int:
+    if platform != current_platform():
+        print(
+            f"跳过 {platform}：当前系统为 {current_platform()}，需在对应系统构建或推送标签触发 GitHub Actions"
+        )
+        return 0
+    if not skip_tests:
+        run_step([sys.executable, "-m", "pytest", "-q", "--basetemp=.pytest_tmp"])
+    for script in PLATFORM_BUILDS[platform]:
+        run_step([sys.executable, str(ROOT / script)])
+
+    out = release_dir(version, platform)
+    out.mkdir(parents=True, exist_ok=True)
+    assets = []
+    for name in PLATFORM_ASSETS[platform]:
+        src = ROOT / "dist" / name
+        if not src.is_file():
+            raise SystemExit(f"构建产物缺失：{src}")
+        dst = out / name
+        shutil.copy2(src, dst)
+        assets.append({"name": name, "size": dst.stat().st_size, "sha256": sha256(dst)})
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True
+    ).strip() if (ROOT / ".git").exists() else "unknown"
+    manifest = {
+        "version": version,
+        "platform": platform,
+        "built_at": datetime.now(timezone.utc).isoformat(),
+        "commit": commit,
+        "assets": assets,
+    }
+    manifest_path(version, platform).write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    for asset in assets:
+        print("BUILT:", out / asset["name"], asset["size"], "bytes")
+    return 0
+
+
+def get_release(token: str, tag: str | None = None) -> dict | None:
+    path = f"/repos/{REPO}/releases/latest" if tag is None else f"/repos/{REPO}/releases/tags/{tag}"
+    try:
+        return api_json("GET", path, token)  # type: ignore[return-value]
+    except SystemExit as exc:
+        if "404" in str(exc) and tag is not None:
+            return None
+        raise
+
+
+def platform_of_asset(name: str) -> str | None:
+    for platform, names in PLATFORM_ASSETS.items():
+        if name in names:
+            return platform
+    return None
+
+
+def publish(version: str, platforms: list[str], tag: str | None, dry_run: bool) -> int:
+    token = git_token()
+    tag = tag or f"v{version}"
+    release = get_release(token, tag)
+    existing = {a["name"]: a for a in (release or {}).get("assets", [])}
+    wanted = {name for platform in platforms for name in PLATFORM_ASSETS[platform]}
+    to_upload: list[tuple[str, Path]] = []
+    tmp_dir = tempfile.TemporaryDirectory(prefix="oppdf_reuse_")
+    try:
+        latest: dict | None = None
+        for name in sorted(wanted):
+            if name in existing:
+                print("KEEP (already on release):", name)
+                continue
+            platform = platform_of_asset(name)
+            assert platform is not None
+            local = release_dir(version, platform) / name
+            if local.is_file():
+                print("LOCAL:", local, local.stat().st_size, "bytes")
+                to_upload.append((name, local))
+                continue
+            # 未在本机构建的另一端：复用最近一次 Release 的对应资产
+            if latest is None:
+                latest = get_release(token)
+            prev = next((a for a in (latest or {}).get("assets", []) if a["name"] == name), None)
+            if prev is None:
+                print("MISSING:", name, "（本地无构建且远端无可复用资产）")
+                continue
+            print("REUSE from", (latest or {}).get("tag_name"), ":", name, prev["size"], "bytes")
+            cached = Path(tmp_dir.name) / name
+            download_asset(prev["url"], cached, token)
+            to_upload.append((name, cached))
+
+        if not dry_run and to_upload:
+            if release is None:
+                body = (
+                    f"## OpenPdfPad {tag}\n\n"
+                    "开源、无授权弹窗的轻量 PDF 编辑器（Windows 11 / macOS）。\n"
+                )
+                release = api_json(
+                    "POST",
+                    f"/repos/{REPO}/releases",
+                    token,
+                    {"tag_name": tag, "target_commitish": "main", "name": f"OpenPdfPad {tag}", "body": body},
+                )  # type: ignore[assignment]
+                existing = {}
+            for name, source in to_upload:
+                uploaded = upload_asset(release["id"], source, name, token)
+                existing[name] = uploaded
+                print("UPLOADED:", uploaded["name"], uploaded["size"], "bytes")
+    finally:
+        tmp_dir.cleanup()
+
+    final = sorted(existing) if release else []
+    print("RELEASE:", f"https://github.com/{REPO}/releases/tag/{tag}")
+    print("ASSETS:", final)
+    missing = sorted(wanted - set(final))
+    if missing:
+        raise SystemExit(f"发布不完整，缺少资产：{missing}")
+    return 0
+
+
+def status() -> int:
+    print("version:", app_version())
+    print("current platform:", current_platform())
+    for platform in ("windows", "macos"):
+        manifest = manifest_path(app_version(), platform)
+        if manifest.is_file():
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            print(f"local {platform}:", [a["name"] for a in data["assets"]], "commit", data["commit"])
+        else:
+            print(f"local {platform}: (未构建)")
+    token = git_token()
+    latest = get_release(token)
+    if latest:
+        print("latest release:", latest["tag_name"], [a["name"] for a in latest["assets"]])
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="OpenPdfPad 多平台构建与发布")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_bump = sub.add_parser("bump", help="同步升级双平台版本号")
+    p_bump.add_argument("version", help="新版本号，如 0.5.0")
+
+    p_build = sub.add_parser("build", help="构建当前系统对应的平台产物")
+    p_build.add_argument("--platform", choices=("windows", "macos", "all"), default="auto")
+    p_build.add_argument("--skip-tests", action="store_true")
+
+    p_pub = sub.add_parser("publish", help="创建/更新 Release 并上传或复用安装包")
+    p_pub.add_argument("--platform", choices=("windows", "macos", "all"), default="all")
+    p_pub.add_argument("--tag", help="Release 标签，默认 v<当前版本>")
+    p_pub.add_argument("--dry-run", action="store_true")
+
+    sub.add_parser("status", help="查看版本、本地构建与远端 Release")
+    args = parser.parse_args()
+
+    if args.cmd == "bump":
+        return version_bump(args.version)
+    version = app_version()
+    if args.cmd == "build":
+        target = current_platform() if args.platform == "auto" or args.platform == "all" else args.platform
+        return build_platform(version, target, args.skip_tests)
+    if args.cmd == "publish":
+        platforms = ["windows", "macos"] if args.platform == "all" else [args.platform]
+        return publish(version, platforms, args.tag, args.dry_run)
+    if args.cmd == "status":
+        return status()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

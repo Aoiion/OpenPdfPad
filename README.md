@@ -77,6 +77,31 @@ python scripts/build_macos.py
 
 产物位于 `dist/OpenPdfPad.app` 与 `dist/OpenPdfPad.dmg`。脚本会自动生成 `.icns`、补丁 `Info.plist`（声明 PDF 文档类型与 `com.adobe.pdf` UTI）、进行 ad-hoc 签名、通过 `lsregister` 刷新 Finder「打开方式」，最后制作 DMG。将 `.app` 拖入「应用程序」即可使用；若首次打开被 Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」中点「仍要打开」，或对本地构建执行 `xattr -dr com.apple.quarantine dist/OpenPdfPad.app`。
 
+## 多平台迭代与发布
+
+Windows 与 macOS 可以**单独迭代**，也可以**同时迭代打包**；所有版本号统一由 `app/__init__.py` 与 `installer/win_install.py` 管理。
+
+```bash
+# 1) 升级版本号（两端同步）
+python scripts/release.py bump 0.5.0
+
+# 2) 本地构建当前系统对应的安装包（自动跑测试，产物带 sha256 清单）
+python scripts/release.py build --platform macos      # 在 Mac 上
+python scripts/release.py build --platform windows    # 在 Windows 上
+
+# 3) 发布：只迭代某端时，自动复用远端上一次 Release 中另一端已验证的安装包
+python scripts/release.py publish --platform macos    # 只发 macOS，保留 Windows 安装包
+python scripts/release.py publish --platform windows  # 只发 Windows，保留 macOS 安装包
+python scripts/release.py publish --platform all      # 确保 Release 同时带双平台安装包
+
+# 4) 查看当前版本、本地构建与远端 Release 资产
+python scripts/release.py status
+```
+
+`publish` 需要 GitHub 写权限：可通过环境变量 `GITHUB_TOKEN`（fine-grained PAT，需 `Contents: Read and write`）或先 `git push` 让本机凭据助手缓存凭据。
+
+**云端同时打包双平台（无需两台机器）**：推送 `vX.Y.Z` 标签即触发 `.github/workflows/build-release.yml`，在 `windows-latest` 与 `macos-latest` 并行构建、跑测试，并合并到同一个 Release。也可在 GitHub Actions 页面手动运行，选择 `platform = windows / macos / all` 实现单平台云端迭代（未构建的平台自动复用上一 Release 资产）。
+
 ## 快捷键
 
 | 快捷键 | 功能 |
@@ -128,6 +153,9 @@ scripts/
   build_windows.py       PyInstaller 打包脚本（Windows）
   build_installer.py     安装程序构建脚本（Windows）
   build_macos.py         .app / .dmg 打包脚本（macOS）
+  release.py             多平台版本升级、构建与发布编排
+.github/workflows/
+  build-release.yml      云端双平台并行构建与 Release 合并
 ```
 
 ## 路线图
