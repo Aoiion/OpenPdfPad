@@ -247,7 +247,9 @@ def publish(version: str, platforms: list[str], tag: str | None, dry_run: bool) 
     tag = tag or f"v{version}"
     release = get_release(token, tag)
     existing = {a["name"]: a for a in (release or {}).get("assets", [])}
-    wanted = {name for platform in platforms for name in PLATFORM_ASSETS[platform]}
+    # 每个 Release 始终包含双平台全部安装包：本次迭代的平台用本地构建，
+    # 未在本机构建的另一端自动从最近 Release 复用，避免发布页缺包。
+    wanted = {name for platform in ("windows", "macos") for name in PLATFORM_ASSETS[platform]}
     to_upload: list[tuple[str, Path]] = []
     tmp_dir = tempfile.TemporaryDirectory(prefix="oppdf_reuse_")
     try:
