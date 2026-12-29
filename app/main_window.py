@@ -1,4 +1,4 @@
-"""Windows 11 主窗口：简洁的 Adobe 式单视图 PDF 编辑器。"""
+"""跨平台主窗口：简洁的 Adobe 式单视图 PDF 编辑器（Windows 11 / macOS）。"""
 
 from __future__ import annotations
 
@@ -503,6 +503,6 @@ class MainWindow(QMainWindow):
             self,
             "关于 OpenPdfPad",
             f"OpenPdfPad v{__version__}\n\n"
-            "开源、无授权弹窗的轻量 PDF 编辑器，优先适配 Windows 11。\n"
+            "开源、无授权弹窗的轻量 PDF 编辑器，适配 Windows 11 与 macOS。\n"
             "基于 PySide6 (LGPL) 与 PyMuPDF (AGPL-3.0)，以 AGPL-3.0 协议开源。",
         )

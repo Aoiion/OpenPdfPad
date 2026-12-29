@@ -1,10 +1,10 @@
 # OpenPdfPad
 
-一个开源、无授权弹窗、不绑订阅的轻量 PDF 编辑器，**从 Windows 11 适配起步**。
+一个开源、无授权弹窗、不绑订阅的轻量 PDF 编辑器，**同时适配 Windows 11 与 macOS**。
 
 起因很简单：不想再被商业 PDF 软件的授权校验、功能阉割和涨价牵着走。
 
-## 当前版本（v0.4.8）
+## 当前版本（v0.4.9）
 
 - **「编辑 PDF」模式（仿 Adobe）**：自动把可修改文字区域渲染成编辑框；单击选中（蓝色边框 + 8 控制点），**拖动框体移动位置**（按住 `Shift` 锁定水平/垂直方向并显示 **Acrobat 式智能对齐参考线**：按其他框边缘/中心吸附 + 绿色贯穿线、端点菱形与间距数值标注），**拖动 8 个控制点可调整编辑框大小**；再次单击编辑框即可多行原位修改文字（`Enter` 换行、`Ctrl+Enter` 提交），按框宽/单元格宽度**自动换行不溢出相邻列**，自动匹配同源完整字体、字号/基线/颜色，保留下划线与表格线，也支持清空为空白
 - **任意 PDF 都能直接填**：自动识别 AcroForm 表单字段与「标签：____」下划线填空位并蓝色高亮，点击就地输入；普通无表单 PDF 也可在空白处直接打字，`Enter` 确认
@@ -15,26 +15,41 @@
 - 撤销 / 重做（最多 10 步，表单填写同样支持）
 - 保存 / 另存为（写入临时文件后原子替换，避免损坏原件）
 - Windows 11 适配：Follow System 深浅色主题、深色原生标题栏、Mica 云母背景、Per-Monitor V2 高 DPI、原生文件对话框
+- macOS 适配：跟随系统深浅色主题、Qt 原生 Retina 高分屏、`.icns` 多尺寸图标、`.app`/`.dmg` 分发包、`Info.plist` 声明 `com.adobe.pdf` 打开方式（Finder「打开方式」与双击 PDF 可用）、跨平台原字体匹配（安装 `msyh.ttc` / `simsun.ttc` 等原字体时可与 Windows 版一致，否则回退 STHeiti / Songti / Arial 等系统字体）
 
 ## 快速开始
 
-需要 Python 3.10+（已在 Windows 11 + Python 3.13 验证）：
+需要 Python 3.10+（已在 Windows 11 + Python 3.13、macOS + Python 3.11/3.12 验证）：
+
+Windows 11：
 
 ```bash
 python -m venv .venv
 .venv\Scripts\activate
 python -m pip install -r requirements.txt
+python scripts/make_icon.py
 python main.py
 ```
 
-> 仓库只保存矢量源 `assets/app_icon.svg`；首次从源码运行或打包前，请先执行
-> `python scripts/make_icon.py` 生成 `assets/app_icon.ico` 与 `assets/app_icon.png`
-> （样例表单可用 `python scripts/make_sample.py` 重新生成）。
+macOS：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --only-binary=:all: -r requirements.txt
+python scripts/make_icns.py
+python main.py
+```
+
+> 仓库只保存矢量源 `assets/app_icon.svg`；首次从源码运行或打包前，请先按平台执行
+> `scripts/make_icon.py`（Windows 生成 `.ico`）或 `scripts/make_icns.py`（macOS 生成 `.icns`）。
+> 样例表单可用 `python scripts/make_sample.py` 重新生成。
 
 直接打开指定文件：
 
 ```bash
-python main.py "C:\path\to\form.pdf"
+python main.py "C:\path\to\form.pdf"      # Windows
+python main.py "/Users/you/form.pdf"      # macOS
 ```
 
 打包为独立可执行文件（Windows 11）：
@@ -53,6 +68,14 @@ python scripts/build_installer.py
 ```
 
 产物位于 `dist\OpenPdfPad-Setup.exe`。安装到当前用户目录 `%LOCALAPPDATA%\Programs\OpenPdfPad`，**无需管理员权限**；自动识别 OneDrive 等重定向后的真实桌面并创建快捷方式，注册 `HKCU` 右键菜单以及「打开方式」列表（`Applications\OpenPdfPad.exe` + `OpenWithList` + `OpenPdfPad.pdf` ProgID）。若某台机器的 Explorer 隐藏了每用户静态右键项，可在安装向导勾选「以管理员身份注册到系统右键菜单」（UAC 确认后写入 `HKLM`）。控制面板「应用与功能」中可卸载。
+
+打包 macOS 应用（`.app` 与 `.dmg`）：
+
+```bash
+python scripts/build_macos.py
+```
+
+产物位于 `dist/OpenPdfPad.app` 与 `dist/OpenPdfPad.dmg`。脚本会自动生成 `.icns`、补丁 `Info.plist`（声明 PDF 文档类型与 `com.adobe.pdf` UTI）、进行 ad-hoc 签名、通过 `lsregister` 刷新 Finder「打开方式」，最后制作 DMG。将 `.app` 拖入「应用程序」即可使用；若首次打开被 Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」中点「仍要打开」，或对本地构建执行 `xattr -dr com.apple.quarantine dist/OpenPdfPad.app`。
 
 ## 快捷键
 
@@ -83,7 +106,7 @@ python scripts/build_installer.py
 main.py                  程序入口
 app/
   constants.py           常量与工具枚举
-  theme.py               Windows 11 主题、DPI、DWM 效果
+  theme.py               跨平台主题、DPI 与 Windows DWM 效果
   resources.py           资源路径（兼容打包）
   pdf_document.py        纯 PDF 核心层（加载/编辑/撤销/保存）
   canvas.py              页面画布与鼠标交互
@@ -94,13 +117,17 @@ installer/
   uninstall.py           卸载程序
   admin_register.py      可选的管理员系统右键菜单注册助手
 assets/
-  app_icon.svg / .ico    应用图标
+  app_icon.svg / .ico / .icns  应用图标（矢量源与平台图标）
 tests/
   test_pdf_document.py   核心层单元测试
+  test_canvas.py         编辑框交互与回归测试
+  fixtures/              脱敏行程单测试夹具（测试时按需生成，不入库）
 scripts/
-  make_icon.py           生成多尺寸 ICO
-  build_windows.py       PyInstaller 打包脚本
-  build_installer.py     安装程序构建脚本
+  make_icon.py           生成多尺寸 ICO（Windows）
+  make_icns.py           生成多尺寸 ICNS（macOS）
+  build_windows.py       PyInstaller 打包脚本（Windows）
+  build_installer.py     安装程序构建脚本（Windows）
+  build_macos.py         .app / .dmg 打包脚本（macOS）
 ```
 
 ## 路线图
@@ -118,6 +145,7 @@ scripts/
 - [x] v0.4.6：逐字符原生行定位擦除 + 目标行残留/非目标行丢失双重回滚校验（彻底修复编辑一栏时其他栏变空）、未压缩撤销快照使单次编辑从约 880ms 降至约 66ms
 - [x] v0.4.7：修复 Windows 高 DPI 下叠加绘制大量半透明虚线框导致页面文字变空白（改为离屏 QImage 合成）、支持拖拽 8 控制点调整编辑框大小、多行自动换行与单元格边界约束
 - [x] v0.4.8：彻底修复选中/拖拽编辑框后其他编辑栏变空白（控制点白色画刷污染后续描边矩形）、内联编辑器按换行自动增高、长文本限制在表格单元格内
+- [x] v0.4.9：macOS 适配（跨平台字体匹配与主题/Retina、ICNS 图标、.app/.dmg 打包与 PDF 打开方式关联、脱敏跨平台测试夹具、拖拽对齐后编辑换行回退）
 - [ ] v0.5.0：多选文本高亮、批量页操作、自动更新检查
 - [ ] v1.0.0：插件机制 + 多语言（中/英）
 

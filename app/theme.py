@@ -1,8 +1,9 @@
-"""Windows 11 适配：高 DPI、深浅色主题、Fluent 风格 QSS 与 DWM 云母效果。"""
+"""跨平台主题适配：高 DPI、系统深浅色检测、Fluent 风格 QSS 与 Windows DWM 效果。"""
 
 from __future__ import annotations
 
 import ctypes
+import subprocess
 import sys
 
 from PySide6.QtGui import QColor, QPalette
@@ -180,8 +181,28 @@ def windows_uses_light_theme() -> bool:
         return True
 
 
+def system_uses_light_theme() -> bool:
+    """读取当前系统的应用主题（True=浅色，False=深色）。"""
+    if is_windows():
+        return windows_uses_light_theme()
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["defaults", "read", "-g", "AppleInterfaceStyle"],
+                text=True,
+                timeout=2,
+            )
+            return "dark" not in out.strip().lower()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    app = QApplication.instance()
+    if app is not None:
+        return app.palette().color(QPalette.Window).lightness() >= 128
+    return True
+
+
 def enable_dpi_awareness() -> None:
-    """启用 Per-Monitor V2 DPI 感知，避免 Windows 11 缩放下界面发虚。"""
+    """启用 Per-Monitor V2 DPI 感知；macOS 由 Qt 原生支持 Retina 缩放。"""
     if not is_windows():
         return
     try:

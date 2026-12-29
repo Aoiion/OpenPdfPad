@@ -15,4 +15,7 @@ def asset_path(name: str) -> Path:
 
 
 def app_icon_path() -> Path:
-    return asset_path("app_icon.ico")
+    """按平台选择原生图标格式（macOS: icns，Windows: ico），并回退到 PNG。"""
+    preferred = "app_icon.icns" if sys.platform == "darwin" else "app_icon.ico"
+    path = asset_path(preferred)
+    return path if path.is_file() else asset_path("app_icon.png")

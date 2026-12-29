@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -15,6 +16,10 @@ from PySide6.QtWidgets import QApplication, QPlainTextEdit
 from app.canvas import PdfCanvas
 from app.pdf_document import PdfDocument
 
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE_PDF = ROOT / "tests" / "fixtures" / "trip_fixture.pdf"
+WINDOWS_TRIP_PDF = Path(r"C:\Users\shenr\OneDrive\Desktop\十月滴滴出行行程单.pdf")
+
 
 @pytest.fixture(scope="module")
 def qapp():
@@ -22,12 +27,32 @@ def qapp():
 
 
 @pytest.fixture
-def trip_doc():
-    src = r"C:\Users\shenr\OneDrive\Desktop\十月滴滴出行行程单.pdf"
-    if not os.path.isfile(src):
-        pytest.skip("缺少真实行程单样例")
+def trip_pdf_path() -> Path:
+    """跨平台样例路径：环境变量 > Windows 真实行程单 > 按需生成的脱敏夹具。"""
+    override = os.environ.get("OPPDF_TEST_PDF")
+    if override and Path(override).is_file():
+        return Path(override)
+    if WINDOWS_TRIP_PDF.is_file():
+        return WINDOWS_TRIP_PDF
+    if not FIXTURE_PDF.is_file():
+        import subprocess
+        import sys
+
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "make_test_fixture.py")],
+            check=True,
+            cwd=ROOT,
+        )
+    if FIXTURE_PDF.is_file():
+        return FIXTURE_PDF
+    pytest.skip("缺少行程单测试样例")
+    raise AssertionError("unreachable")
+
+
+@pytest.fixture
+def trip_doc(trip_pdf_path):
     doc = PdfDocument()
-    doc.open(src)
+    doc.open(trip_pdf_path)
     yield doc
     doc.close()
 
@@ -54,6 +79,10 @@ def test_select_drag_shift_align_and_edit(qapp, trip_doc):
     )
     block_info = canvas._text_blocks[idx][1]
     assert "周六" in block_info["text"]
+    before_font = next(
+        line["font_name"] for line in trip_doc.text_lines(0)
+        if "10-10 21:43" in line["text"]
+    )
     center = canvas._pdf_to_widget(canvas._text_blocks[idx][0]).center()
 
     # 单击选中编辑框（不立即弹输入）
@@ -85,7 +114,7 @@ def test_select_drag_shift_align_and_edit(qapp, trip_doc):
 
     lines = [line for line in trip_doc.text_lines(0) if "22:43" in line["text"]]
     assert len(lines) == 1
-    assert lines[0]["font_name"] == "MicrosoftYaHei"
+    assert lines[0]["font_name"] == before_font
     assert any(line["text"] == "周六" for line in trip_doc.text_lines(0))
     canvas.close()
 
@@ -105,12 +134,13 @@ def test_fill_line_edit_preserves_style(qapp, trip_doc):
     _send(canvas, QEvent.MouseButtonRelease, center)
     assert canvas._field_editor is not None
     assert canvas._field_editor.text() == "和诶嘿"
-    assert canvas._field_font_name == "Heiti"
+    before_font = canvas._field_font_name
     canvas._field_editor.setText("和某某")
     canvas._commit_field_editor()
 
-    hits = [line["text"] for line in trip_doc.text_lines(0) if "和" in line["text"]]
-    assert hits == ["和某某"]
+    hits = [line for line in trip_doc.text_lines(0) if "和" in line["text"]]
+    assert hits[0]["font_name"] == before_font
+    assert [h["text"] for h in hits] == ["和某某"]
     canvas.close()
 
 
@@ -226,9 +256,9 @@ def _line_keys(doc):
     }
 
 
-def test_edit_single_box_never_blanks_other_boxes(qapp, trip_doc):
+def test_edit_single_box_never_blanks_other_boxes(qapp, trip_doc, trip_pdf_path):
     """编辑上车时间/起点/周六等紧邻行时，其他编辑栏一字不丢且渲染不空白。"""
-    with open(r"C:\Users\shenr\OneDrive\Desktop\十月滴滴出行行程单.pdf", "rb") as src:
+    with open(trip_pdf_path, "rb") as src:
         raw = src.read()
     doc = PdfDocument()
     doc._replace_doc(fitz.open(stream=raw, filetype="pdf"), None)
@@ -277,11 +307,11 @@ def test_edit_single_box_never_blanks_other_boxes(qapp, trip_doc):
         doc.close()
 
 
-def test_sequential_edits_never_drop_original_lines(qapp, trip_doc):
+def test_sequential_edits_never_drop_original_lines(qapp, trip_doc, trip_pdf_path):
     """连续多次编辑后，任何未被直接编辑的原始行都不得意外消失。"""
     import random
 
-    with open(r"C:\Users\shenr\OneDrive\Desktop\十月滴滴出行行程单.pdf", "rb") as src:
+    with open(trip_pdf_path, "rb") as src:
         raw = src.read()
     doc = PdfDocument()
     doc._replace_doc(fitz.open(stream=raw, filetype="pdf"), None)

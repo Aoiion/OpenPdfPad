@@ -2,6 +2,8 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.pytest_tmp/
+tests/fixtures/*.pdf
 build/
 dist/
 installer_build/
@@ -15,6 +17,7 @@ diag_*.py
 diagnose_*.png
 # 二进制资源由脚本从 SVG / 代码生成，不入库
 assets/app_icon.ico
+assets/app_icon.icns
 assets/app_icon.png
 assets/app_icon.miora
 sample_form.pdf

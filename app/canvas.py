@@ -935,23 +935,25 @@ class PdfCanvas(QWidget):
             else:
                 anchor_line = best[1]
         override = self._box_overrides.get((self.page_index, self._block_key(info)))
+        cell = self.document.cell_for_rect(self.page_index, rect)
+        natural_width = max(20.0, rect.width + 8)
         if override is not None:
             box_pdf = fitz.Rect(override)
             start_x = box_pdf.x0 + 2
             wrap_width = max(20.0, box_pdf.width - 4)
-            cell = self.document.cell_for_rect(self.page_index, rect)
-            if cell is not None:
-                start_x = min(start_x, cell.x1 - 20)
-                wrap_width = min(wrap_width, cell.x1 - 2 - start_x)
+        elif cell is not None:
+            start_x = max(cell.x0 + 2, anchor_line["origin"][0])
+            # 长文本必须限制在当前表格单元格可用宽度内，不能溢出到相邻列
+            wrap_width = max(20.0, min(cell.x1 - 2 - start_x, natural_width))
         else:
-            cell = self.document.cell_for_rect(self.page_index, rect)
-            if cell is not None:
-                start_x = max(cell.x0 + 2, anchor_line["origin"][0])
-                # 长文本必须限制在当前表格单元格可用宽度内，不能溢出到相邻列
-                wrap_width = max(20.0, min(cell.x1 - 2 - start_x, rect.width + 8))
-            else:
-                start_x = anchor_line["origin"][0]
-                wrap_width = max(20.0, rect.width + 8)
+            start_x = anchor_line["origin"][0]
+            wrap_width = natural_width
+        # 拖动/缩放后编辑框可能贴近单元格右边界，剩余宽度不足以容纳原行；
+        # 此时按编辑框自身宽度换行，避免把正在修改的文字强行折成极窄一列而截断。
+        min_width = max(36.0, natural_width - 6)
+        if cell is not None and wrap_width < min_width:
+            fallback = max(20.0, fitz.Rect(override).width - 4) if override is not None else natural_width
+            wrap_width = max(wrap_width, fallback)
         full_text = "\n".join(l["text"] for l in lines)
         self._open_inline_edit(
             "text",

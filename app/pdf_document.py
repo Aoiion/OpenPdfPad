@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import tempfile
 from pathlib import Path
 
@@ -25,8 +26,8 @@ _CJK_FONT_PATH: str | None = None
 _MATCH_FONT_NAME = "OPPDF_MATCH"
 
 # 常见 PDF 字体名 → Windows 系统完整字体文件（常规 / 粗体）。
-# 用同源完整字体重绘可保证字形、字重与字宽与 PDF 原文完全一致。
-_SYSTEM_FONT_CANDIDATES: dict[str, tuple[str, str]] = {
+# 既用于 Windows 匹配，也用于在其他平台优先查找用户自行安装的同名原字体。
+_WINDOWS_FONT_CANDIDATES: dict[str, tuple[str, str]] = {
     "microsoftyahei": ("msyh.ttc", "msyhbd.ttc"),
     "microsoftyaheiuil": ("msyh.ttc", "msyhbd.ttc"),
     "msyh": ("msyh.ttc", "msyhbd.ttc"),
@@ -40,6 +41,38 @@ _SYSTEM_FONT_CANDIDATES: dict[str, tuple[str, str]] = {
     "calibri": ("calibri.ttf", "calibrib.ttf"),
     "segoeui": ("segoeui.ttf", "segoeuib.ttf"),
     "consolas": ("consola.ttf", "consolab.ttf"),
+    # macOS 原生字体名（处理由 macOS 生成的 PDF 时保持再编辑字体一致）
+    "pingfangsc": ("msyh.ttc", "msyhbd.ttc"),
+    "pingfanghk": ("msyh.ttc", "msyhbd.ttc"),
+    "pingfangtc": ("msyh.ttc", "msyhbd.ttc"),
+    "songtisc": ("simsun.ttc", "simsun.ttc"),
+    "stheiti": ("simhei.ttf", "simhei.ttf"),
+}
+
+# macOS 系统字体映射：未安装原字体时选用字形与字重最接近的完整字体。
+# 若用户在 ~/Library/Fonts 或 /Library/Fonts 安装了 msyh.ttc 等原字体，
+# 上方 _WINDOWS_FONT_CANDIDATES 的原文件名会优先命中，实现完全一致的还原。
+_MACOS_FONT_CANDIDATES: dict[str, tuple[str, str]] = {
+    # 苹方 ToUnicode 会把「行」映射为兼容区 U+F908，冬青黑体/黑体的编码映射更标准
+    "microsoftyahei": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "microsoftyaheiuil": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "msyh": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "simsun": ("Songti.ttc", "Songti.ttc"),
+    "nsimsun": ("Songti.ttc", "Songti.ttc"),
+    "simhei": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "dengxian": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "arial": ("Arial.ttf", "Arial Bold.ttf"),
+    "helvetica": ("Arial.ttf", "Arial Bold.ttf"),
+    "timesnewroman": ("Times New Roman.ttf", "Times New Roman Bold.ttf"),
+    "calibri": ("Arial.ttf", "Arial Bold.ttf"),
+    "segoeui": ("Arial.ttf", "Arial Bold.ttf"),
+    "consolas": ("Courier New.ttf", "Courier New Bold.ttf"),
+    "pingfangsc": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "pingfanghk": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "pingfangtc": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
+    "songtisc": ("Songti.ttc", "Songti.ttc"),
+    "hiraginosansgb": ("Hiragino Sans GB.ttc", "Hiragino Sans GB.ttc"),
+    "stheiti": ("STHeiti Medium.ttc", "STHeiti Medium.ttc"),
 }
 # PyMuPDF 写出子集字体时会把完整字体名带后缀写成
 # "Microsoft YaHei Regular" / "Microsoft YaHei Bold" 等，需要归一到字体家族。
@@ -67,6 +100,52 @@ def _normalize_basefont(font: str) -> str:
     return name
 
 
+def _system_font_dirs() -> list[Path]:
+    """返回当前平台的字体搜索目录（用户安装目录优先于系统目录）。"""
+    dirs: list[Path] = []
+    override = os.environ.get("OPPDF_FONT_DIR")
+    if override:
+        dirs.extend(Path(p) for p in override.split(os.pathsep) if p.strip())
+    if sys.platform == "win32":
+        dirs.append(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts")
+    elif sys.platform == "darwin":
+        dirs.extend([
+            Path.home() / "Library" / "Fonts",
+            Path("/Library/Fonts"),
+            Path("/System/Library/Fonts/Supplemental"),
+            Path("/System/Library/Fonts"),
+        ])
+    else:
+        dirs.extend([
+            Path.home() / ".local" / "share" / "fonts",
+            Path("/usr/local/share/fonts"),
+            Path("/usr/share/fonts"),
+        ])
+    return dirs
+
+
+def _find_font_file(filename: str) -> Path | None:
+    """在字体目录中查找指定文件名（文件名大小写不敏感）。"""
+    target = filename.casefold()
+    for directory in _system_font_dirs():
+        if not directory.is_dir():
+            continue
+        direct = directory / filename
+        if direct.is_file():
+            return direct
+        try:
+            for child in directory.iterdir():
+                if child.is_file() and child.name.casefold() == target:
+                    return child
+        except OSError:
+            continue
+    return None
+
+
+def _platform_font_candidates() -> dict[str, tuple[str, str]]:
+    return _MACOS_FONT_CANDIDATES if sys.platform == "darwin" else _WINDOWS_FONT_CANDIDATES
+
+
 def _match_system_font(font_name: str, bold: bool = False) -> tuple[str, fitz.Font] | None:
     """按原 PDF 字体名匹配系统完整字体，返回 (字体文件路径, fitz.Font)。"""
     if not font_name:
@@ -74,22 +153,34 @@ def _match_system_font(font_name: str, bold: bool = False) -> tuple[str, fitz.Fo
     key = (_normalize_basefont(font_name), bool(bold))
     if key in _MATCH_FONT_CACHE:
         return _MATCH_FONT_CACHE[key]
-    pair = _SYSTEM_FONT_CANDIDATES.get(key[0])
-    result = None
+    family = key[0]
+    candidates = _platform_font_candidates()
+    pair = candidates.get(family)
     if pair is None:
         # 兼容 "MicrosoftYaHeiRegular" 等未知后缀：按已知家族前缀匹配
-        for family, candidate in _SYSTEM_FONT_CANDIDATES.items():
-            if key[0].startswith(family):
+        for known_family, candidate in candidates.items():
+            if family.startswith(known_family):
                 pair = candidate
                 break
+    filenames: list[str] = []
+    # 优先尝试原字体文件名：跨平台安装同名字体时字形与字宽完全一致
+    original = _WINDOWS_FONT_CANDIDATES.get(family)
+    if original:
+        filenames.append(original[1] if bold else original[0])
     if pair:
-        font_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-        path = font_dir / (pair[1] if bold else pair[0])
-        if path.is_file():
-            try:
-                result = (str(path), fitz.Font(fontfile=str(path)))
-            except (OSError, RuntimeError, ValueError):
-                result = None
+        filenames.append(pair[1] if bold else pair[0])
+        if pair[0] != pair[1]:
+            filenames.append(pair[0] if bold else pair[1])
+    result = None
+    for filename in dict.fromkeys(filenames):
+        path = _find_font_file(filename)
+        if path is None:
+            continue
+        try:
+            result = (str(path), fitz.Font(fontfile=str(path)))
+            break
+        except (OSError, RuntimeError, ValueError):
+            continue
     _MATCH_FONT_CACHE[key] = result
     return result
 
@@ -1113,7 +1204,11 @@ class PdfDocument:
         self.doc.xref_set_key(
             ap_xref, "Resources/Font/" + font_name, f"{font_xref} 0 R"
         )
-        self.doc.xref_set_key(ap_xref, "Resources/Font/Mincho", "null")
+        # 不同 PyMuPDF 版本的中文字体别名不同：2.x 用 /Mincho，1.28 用 /Song
+        legacy_fonts = ("Mincho", "Song", "Heiti", "Gothic", "ChinaS")
+        for legacy in legacy_fonts:
+            if self.doc.xref_get_key(ap_xref, "Resources/Font/" + legacy)[0] != "null":
+                self.doc.xref_set_key(ap_xref, "Resources/Font/" + legacy, "null")
 
         # Identity-H 字体以 2 字节 CID（此处等于 GID）寻址，而非 UTF-16  Unicode
         cid_hex = "".join(
@@ -1121,7 +1216,8 @@ class PdfDocument:
             for ch in text
         )
         stream = self.doc.xref_stream(ap_xref)
-        stream = stream.replace(b"/Mincho ", f"/{font_name} ".encode("ascii"))
+        for legacy in legacy_fonts:
+            stream = stream.replace(f"/{legacy} ".encode("ascii"), f"/{font_name} ".encode("ascii"))
         stream = re.sub(rb"<[0-9A-Fa-f]+>", f"<{cid_hex}>".encode("ascii"), stream)
         self.doc.update_stream(ap_xref, stream)
 
