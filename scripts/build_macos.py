@@ -1,4 +1,4 @@
-"""构建 OpenPdfPad macOS 应用包（.app 与 .dmg），并注册 PDF 打开方式。"""
+"""构建 OpenPdfPad macOS 安装包（.app / .pkg / .dmg），并注册 PDF 打开方式。"""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP_NAME = "OpenPdfPad"
 BUNDLE_ID = "com.openpdfpad.editor"
 APP_BUNDLE = ROOT / "dist" / f"{APP_NAME}.app"
+PKG_PATH = ROOT / "dist" / f"{APP_NAME}.pkg"
 DMG_PATH = ROOT / "dist" / f"{APP_NAME}.dmg"
 LSREGISTER = (
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
@@ -81,7 +82,7 @@ def codesign_command(bundle: Path, identity: str = "-") -> list[str]:
 
 def stash_previous_outputs(extra: Path | None = None) -> None:
     """把上一次构建产物移到系统临时目录，避免覆盖时大批量删除旧文件。"""
-    stale = [ROOT / "dist" / APP_NAME, APP_BUNDLE]
+    stale = [ROOT / "dist" / APP_NAME, APP_BUNDLE, PKG_PATH, DMG_PATH]
     if extra is not None:
         stale.append(extra)
     if not any(path.exists() for path in stale):
@@ -151,19 +152,115 @@ def main() -> int:
         notarize(APP_BUNDLE)
     register_launch_services()
 
-    # DMG 内附中文安装说明，避免无 Apple Developer ID 的 ad-hoc 签名被 Gatekeeper 拦截时用户无从下手
-    stage = ROOT / "dist" / "dmg_stage"
+    pkg = build_pkg(version, sign_identity)
+    dmg = build_dmg(pkg)
+    print("built:", APP_BUNDLE)
+    print("built:", pkg)
+    print("built:", dmg)
+    return 0
+
+
+def build_pkg(version: str, sign_identity: str) -> Path:
+    """生成双击即装的 .pkg：自动安装到 /Applications，无需任何拖拽。"""
+    with tempfile.TemporaryDirectory(prefix="oppdf_pkg_") as tmp:
+        work = Path(tmp)
+        root = work / "root"
+        root.mkdir()
+        subprocess.run(["ditto", str(APP_BUNDLE), str(root / APP_NAME)], check=True)
+        component = work / "component.pkg"
+        cmd = [
+            "pkgbuild",
+            "--root", str(root),
+            "--identifier", BUNDLE_ID,
+            "--version", version,
+            "--install-location", "/Applications",
+            "--ownership", "recommended",
+        ]
+        if sign_identity != "-":
+            cmd.extend(["--sign", sign_identity])
+        cmd.append(str(component))
+        subprocess.run(cmd, check=True)
+
+        resources = work / "resources"
+        resources.mkdir()
+        (resources / "welcome.html").write_text(
+            "<html><head><meta charset='utf-8'><title>OpenPdfPad</title></head>"
+            "<body style='font-family:-apple-system,sans-serif;font-size:14px;line-height:1.7'>"
+            "<h2>欢迎安装 OpenPdfPad</h2>"
+            "<p>开源、无授权弹窗的轻量 PDF 编辑器，支持 Windows 11 与 macOS。</p>"
+            "<p>点击「继续」「安装」，应用会自动安装到「应用程序」，并关联 PDF 打开方式。</p>"
+            "<p>若双击 pkg 时提示「无法打开，因为无法验证开发者」，请按住 Control 键点按 pkg，"
+            "选择「打开」→「仍要打开」。</p>"
+            "<p>若首次运行应用时提示「来自身份不明的开发者」，请打开「终端」执行：</p>"
+            "<pre style='background:#f5f5f5;padding:10px;border-radius:6px'>"
+            "xattr -dr com.apple.quarantine /Applications/OpenPdfPad.app</pre>"
+            "</body></html>",
+            encoding="utf-8",
+        )
+        distribution = work / "distribution.xml"
+        distribution.write_text(
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            '<installer-gui-script minSpecVersion="1">\n'
+            f"    <title>{APP_NAME}</title>\n"
+            '    <welcome file="welcome.html" mime-type="text/html"/>\n'
+            '    <options customize="never" require-scripts="false"/>\n'
+            "    <choices-outline>\n"
+            '        <line choice="default"/>\n'
+            f'        <line choice="{BUNDLE_ID}"/>\n'
+            "    </choices-outline>\n"
+            '    <choice id="default"/>\n'
+            f'    <choice id="{BUNDLE_ID}" visible="false">\n'
+            f'        <pkg-ref id="{BUNDLE_ID}"/>\n'
+            "    </choice>\n"
+            f'    <pkg-ref id="{BUNDLE_ID}" version="{version}">component.pkg</pkg-ref>\n'
+            "</installer-gui-script>\n",
+            encoding="utf-8",
+        )
+        pkg_cmd = [
+            "productbuild",
+            "--distribution", str(distribution),
+            "--package-path", str(work),
+            "--resources", str(resources),
+        ]
+        if sign_identity != "-":
+            pkg_cmd.extend(["--sign", sign_identity])
+        pkg_cmd.append(str(PKG_PATH))
+        subprocess.run(pkg_cmd, check=True)
+    return PKG_PATH
+
+
+def prepare_dmg_stage(stage: Path, pkg: Path, bundle: Path = APP_BUNDLE) -> Path:
+    """准备 DMG 内容：.app、.pkg、Applications 快捷方式与中文安装说明。"""
     stage.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["ditto", str(APP_BUNDLE), str(stage / APP_BUNDLE.name)], check=True)
+    target_bundle = stage / bundle.name
+    if sys.platform == "darwin":
+        subprocess.run(["ditto", str(bundle), str(target_bundle)], check=True)
+    else:
+        shutil.copytree(bundle, target_bundle, dirs_exist_ok=True)
+    shutil.copy2(pkg, stage / pkg.name)
+    apps_link = stage / "Applications"
+    if apps_link.is_symlink() or apps_link.exists():
+        apps_link.unlink()
+    os.symlink("/Applications", apps_link)
     (stage / "安装说明.txt").write_text(
         "OpenPdfPad macOS 安装说明\n\n"
-        "1. 将 OpenPdfPad.app 拖入「应用程序」文件夹。\n"
-        "2. 首次打开若提示「已损坏，无法打开」或「来自身份不明的开发者」，"
+        "方式一（推荐，免拖拽）：\n"
+        "  双击 OpenPdfPad.pkg，按提示点击「继续」「安装」，即可自动安装到「应用程序」。\n"
+        "  若提示「无法验证开发者」，按住 Control 键点按 pkg →「打开」→「仍要打开」。\n\n"
+        "方式二（拖拽安装）：\n"
+        "  把 OpenPdfPad.app 拖到本窗口中的「Applications」图标上。\n\n"
+        "首次打开若提示「已损坏，无法打开」或「来自身份不明的开发者」，"
         "请打开「终端」执行下面命令后重新打开：\n\n"
         "   xattr -dr com.apple.quarantine /Applications/OpenPdfPad.app\n\n"
         "（本项目为开源免费软件，未购买 Apple Developer ID 证书时 macOS 会默认拦截临时签名应用。）\n",
         encoding="utf-8",
     )
+    return stage
+
+
+def build_dmg(pkg: Path) -> Path:
+    """生成包含 Applications 快捷方式、.pkg 与 .app 的 DMG，支持双击或拖拽安装。"""
+    stage = prepare_dmg_stage(ROOT / "dist" / "dmg_stage", pkg)
     subprocess.run(
         [
             "hdiutil",
@@ -179,9 +276,7 @@ def main() -> int:
         ],
         check=True,
     )
-    print("built:", APP_BUNDLE)
-    print("built:", DMG_PATH)
-    return 0
+    return DMG_PATH
 
 
 def notarize(bundle: Path) -> None:

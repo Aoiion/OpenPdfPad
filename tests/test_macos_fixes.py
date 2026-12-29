@@ -91,3 +91,34 @@ def test_adhoc_codesign_omits_hardened_runtime():
     assert "--options" not in adhoc
     developer = build_macos.codesign_command(Path("OpenPdfPad.app"), "Developer ID Application: Test")
     assert "--options" in developer and "runtime" in developer
+
+
+def test_macos_installer_has_pkg_and_applications_link(tmp_path):
+    """DMG 必须同时提供 .pkg 双击安装与 Applications 拖放目标，且附中文说明。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_macos
+
+    bundle = tmp_path / "src" / "OpenPdfPad.app"
+    bundle.mkdir(parents=True)
+    (bundle / "Contents").mkdir()
+    pkg = tmp_path / "OpenPdfPad.pkg"
+    pkg.write_bytes(b"pkg")
+    stage = build_macos.prepare_dmg_stage(tmp_path / "stage", pkg, bundle)
+    assert (stage / "OpenPdfPad.app" / "Contents").is_dir()
+    assert (stage / "OpenPdfPad.pkg").is_file()
+    assert (stage / "Applications").is_symlink()
+    assert os.readlink(stage / "Applications") == "/Applications"
+    readme = (stage / "安装说明.txt").read_text(encoding="utf-8")
+    assert "双击 OpenPdfPad.pkg" in readme
+    assert "Applications" in readme
+    assert "xattr -dr com.apple.quarantine" in readme
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("oppdf_release", ROOT / "scripts" / "release.py")
+    assert spec is not None and spec.loader is not None
+    release_script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release_script)
+    assert "OpenPdfPad.pkg" in release_script.PLATFORM_ASSETS["macos"]
+    assert "OpenPdfPad.dmg" in release_script.PLATFORM_ASSETS["macos"]

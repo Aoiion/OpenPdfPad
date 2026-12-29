@@ -4,7 +4,7 @@
 
 起因很简单：不想再被商业 PDF 软件的授权校验、功能阉割和涨价牵着走。
 
-## 当前版本（v0.5.0）
+## 当前版本（v0.5.1）
 
 - **「编辑 PDF」模式（仿 Adobe）**：自动把可修改文字区域渲染成编辑框；单击选中（蓝色边框 + 8 控制点），**拖动框体移动位置**（按住 `Shift` 锁定水平/垂直方向并显示 **Acrobat 式智能对齐参考线**：按其他框边缘/中心吸附 + 绿色贯穿线、端点菱形与间距数值标注），**拖动 8 个控制点可调整编辑框大小**；再次单击编辑框即可多行原位修改文字（`Enter` 换行、`Ctrl+Enter` 提交），按框宽/单元格宽度**自动换行不溢出相邻列**，自动匹配同源完整字体、字号/基线/颜色，保留下划线与表格线，也支持清空为空白
 - **任意 PDF 都能直接填**：自动识别 AcroForm 表单字段与「标签：____」下划线填空位并蓝色高亮，点击就地输入；普通无表单 PDF 也可在空白处直接打字，`Enter` 确认
@@ -15,7 +15,7 @@
 - 撤销 / 重做（最多 10 步，表单填写同样支持）
 - 保存默认走「另存为」，**绝不修改用户打开的原文件**；默认建议文件名带「-已编辑」后缀，保存完成后显示中文淡入提示条
 - Windows 11 适配：Follow System 深浅色主题、深色原生标题栏、Mica 云母背景、Per-Monitor V2 高 DPI、原生文件对话框
-- macOS 适配：跟随系统深浅色主题、Qt 原生 Retina 高分屏、`.icns` 多尺寸图标、`.app`/`.dmg` 分发包、`Info.plist` 声明 `com.adobe.pdf` 打开方式（Finder「打开方式」与双击 PDF 可用）、跨平台原字体匹配（安装 `msyh.ttc` / `simsun.ttc` 等原字体时可与 Windows 版一致，否则回退 STHeiti / Songti / Arial 等系统字体）
+- macOS 适配：跟随系统深浅色主题、Qt 原生 Retina 高分屏、`.icns` 多尺寸图标、`.app`/`.pkg`/`.dmg` 分发包、`Info.plist` 声明 `com.adobe.pdf` 打开方式（Finder「打开方式」与双击 PDF 可用）、跨平台原字体匹配（安装 `msyh.ttc` / `simsun.ttc` 等原字体时可与 Windows 版一致，否则回退 STHeiti / Songti / Arial 等系统字体）
 
 ## 快速开始
 
@@ -69,13 +69,13 @@ python scripts/build_installer.py
 
 产物位于 `dist\OpenPdfPad-Setup.exe`。安装到当前用户目录 `%LOCALAPPDATA%\Programs\OpenPdfPad`，**无需管理员权限**；自动识别 OneDrive 等重定向后的真实桌面并创建快捷方式，注册 `HKCU` 右键菜单以及「打开方式」列表（`Applications\OpenPdfPad.exe` + `OpenWithList` + `OpenPdfPad.pdf` ProgID）。若某台机器的 Explorer 隐藏了每用户静态右键项，可在安装向导勾选「以管理员身份注册到系统右键菜单」（UAC 确认后写入 `HKLM`）。控制面板「应用与功能」中可卸载。
 
-打包 macOS 应用（`.app` 与 `.dmg`）：
+打包 macOS 安装包（`.app`、`.pkg` 与 `.dmg`）：
 
 ```bash
 python scripts/build_macos.py
 ```
 
-产物位于 `dist/OpenPdfPad.app` 与 `dist/OpenPdfPad.dmg`。脚本会自动生成 `.icns`、补丁 `Info.plist`（声明 PDF 文档类型与 `com.adobe.pdf` UTI）、打包 Qt 中文翻译、签名、通过 `lsregister` 刷新 Finder「打开方式」，最后制作含中文安装说明的 DMG。将 `.app` 拖入「应用程序」即可使用；若因未购买 Apple Developer ID 被 Gatekeeper 拦截，在「终端」执行 `xattr -dr com.apple.quarantine /Applications/OpenPdfPad.app` 即可。配置了 `OPPDF_MACOS_SIGN_IDENTITY` / `OPPDF_APPLE_ID` / `OPPDF_APPLE_TEAM_ID` / `OPPDF_APPLE_APP_PASSWORD` 后会自动 Developer ID 签名并公证，下载后可直接双击打开。
+产物位于 `dist/OpenPdfPad.app`、`dist/OpenPdfPad.pkg` 与 `dist/OpenPdfPad.dmg`。**推荐直接双击 `OpenPdfPad.pkg`**，按中文提示点击「继续」「安装」即可自动安装到「应用程序」，无需拖拽；`OpenPdfPad.dmg` 内也附带同一个 `.pkg`、`.app` 以及指向「应用程序」的 `Applications` 快捷方式，同样支持拖拽安装。脚本会自动生成 `.icns`、补丁 `Info.plist`（声明 PDF 文档类型与 `com.adobe.pdf` UTI）、打包 Qt 中文翻译、签名、通过 `lsregister` 刷新 Finder「打开方式」，并在安装器与 DMG 中提供中文指引。若双击 pkg 提示「无法验证开发者」，按住 Control 键点按 pkg →「打开」→「仍要打开」；若首次运行提示「来自身份不明的开发者」，在「终端」执行 `xattr -dr com.apple.quarantine /Applications/OpenPdfPad.app` 即可。配置了 `OPPDF_MACOS_SIGN_IDENTITY` / `OPPDF_APPLE_ID` / `OPPDF_APPLE_TEAM_ID` / `OPPDF_APPLE_APP_PASSWORD` 后会自动 Developer ID 签名并公证，下载后可直接双击打开。
 
 ## 多平台迭代与发布
 
@@ -153,7 +153,7 @@ scripts/
   make_icns.py           生成多尺寸 ICNS（macOS）
   build_windows.py       PyInstaller 打包脚本（Windows）
   build_installer.py     安装程序构建脚本（Windows）
-  build_macos.py         .app / .dmg 打包脚本（macOS）
+  build_macos.py         .app / .pkg / .dmg 打包脚本（macOS）
   release.py             多平台版本升级、构建与发布编排
 .github/workflows/
   build-release.yml      云端双平台并行构建与 Release 合并
@@ -176,6 +176,7 @@ scripts/
 - [x] v0.4.8：彻底修复选中/拖拽编辑框后其他编辑栏变空白（控制点白色画刷污染后续描边矩形）、内联编辑器按换行自动增高、长文本限制在表格单元格内
 - [x] v0.4.9：macOS 适配（跨平台字体匹配与主题/Retina、ICNS 图标、.app/.dmg 打包与 PDF 打开方式关联、脱敏跨平台测试夹具、拖拽对齐后编辑换行回退）
 - [x] v0.5.0：macOS 体验修复（保存默认另存为且原文件不变 + 淡入提示、优先复用原 PDF 嵌入字体与简体中文字面、Qt 中文翻译打包与文件对话框汉化、缓存底图分离叠加层优化流畅度并加入输入框淡入动画、DMG 附中文安装说明并支持 Developer ID 公证）
+- [x] v0.5.1：新增 macOS 正式 `.pkg` 安装包（双击自动安装到「应用程序」，中文欢迎页与 Gatekeeper 指引）、DMG 补齐 `Applications` 快捷方式与内置 `.pkg`，彻底解决拖拽安装困难
 - [ ] v0.5.1：多选文本高亮、批量页操作、自动更新检查
 - [ ] v1.0.0：插件机制 + 多语言（中/英）
 

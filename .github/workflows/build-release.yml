@@ -63,7 +63,7 @@ jobs:
         run: python scripts/make_icns.py
       - name: Run tests
         run: python -m pytest -q
-      - name: Build app and dmg
+      - name: Build app, pkg and dmg
         env:
           OPPDF_MACOS_SIGN_IDENTITY: ${{ secrets.OPPDF_MACOS_SIGN_IDENTITY }}
           OPPDF_APPLE_ID: ${{ secrets.OPPDF_APPLE_ID }}
@@ -73,7 +73,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/OpenPdfPad.dmg
+          path: |
+            dist/OpenPdfPad.pkg
+            dist/OpenPdfPad.dmg
 
   release:
     needs: [windows, macos]
@@ -107,13 +109,13 @@ jobs:
           mkdir -p dist-reuse
           # 从最近若干次 Release 中找齐缺失平台的安装包（不局限于最近一次）
           for TAG in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 6 --json tagName -q '.[].tagName'); do
-            if [[ "$PLATFORM" == "windows" && -f dist-reuse/OpenPdfPad.dmg ]]; then break; fi
+            if [[ "$PLATFORM" == "windows" && -f dist-reuse/OpenPdfPad.dmg && -f dist-reuse/OpenPdfPad.pkg ]]; then break; fi
             if [[ "$PLATFORM" == "macos" && -f dist-reuse/OpenPdfPad.exe && -f dist-reuse/OpenPdfPad-Setup.exe ]]; then break; fi
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist-reuse || true
           done
-          if [[ "$PLATFORM" == "windows" && -f dist-reuse/OpenPdfPad.dmg ]]; then
+          if [[ "$PLATFORM" == "windows" && -f dist-reuse/OpenPdfPad.dmg && -f dist-reuse/OpenPdfPad.pkg ]]; then
             mkdir -p dist-artifacts/macos
-            cp dist-reuse/OpenPdfPad.dmg dist-artifacts/macos/
+            cp dist-reuse/OpenPdfPad.dmg dist-reuse/OpenPdfPad.pkg dist-artifacts/macos/
           elif [[ "$PLATFORM" == "macos" ]]; then
             mkdir -p dist-artifacts/windows
             for f in OpenPdfPad.exe OpenPdfPad-Setup.exe; do
@@ -126,7 +128,7 @@ jobs:
         shell: bash
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
-          FILES=$(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' \) | sort)
+          FILES=$(find dist-artifacts -type f \( -name '*.exe' -o -name '*.dmg' -o -name '*.pkg' \) | sort)
           echo "Publishing $TAG with:"
           echo "$FILES"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

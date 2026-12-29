@@ -36,7 +36,7 @@ WIN_INSTALL_FILE = ROOT / "installer" / "win_install.py"
 
 PLATFORM_ASSETS = {
     "windows": ("OpenPdfPad-Setup.exe", "OpenPdfPad.exe"),
-    "macos": ("OpenPdfPad.dmg",),
+    "macos": ("OpenPdfPad.pkg", "OpenPdfPad.dmg"),
 }
 PLATFORM_BUILDS = {
     "windows": ("scripts/make_icon.py", "scripts/build_windows.py", "scripts/build_installer.py"),
