@@ -30,6 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "Aoiion/OpenPdfPad"
 API = "https://api.github.com"
+UPLOADS = "https://uploads.github.com"
 VERSION_FILE = ROOT / "app" / "__init__.py"
 WIN_INSTALL_FILE = ROOT / "installer" / "win_install.py"
 
@@ -94,30 +95,45 @@ def api_json(method: str, path: str, token: str, payload: dict | None = None) ->
         raise SystemExit(f"GitHub API {method} {path} 失败：{exc.code} {exc.reason}") from exc
 
 
-def download_asset(url: str, target: Path, token: str) -> None:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Authorization": f"Bearer {token}",
-            "Accept": "application/octet-stream",
-            "User-Agent": "OpenPdfPad-release-script",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=600) as resp, target.open("wb") as out:
-        shutil.copyfileobj(resp, out)
+def download_asset(url: str, target: Path, token: str, expected: dict | None = None) -> None:
+    """用 curl 下载并校验大小/摘要，避免大文件传输被中途截断而静默损坏。"""
+    expected_size = (expected or {}).get("size")
+    expected_digest = (expected or {}).get("digest", "").split(":", 1)[-1]
+    for attempt in range(3):
+        subprocess.run(
+            [
+                "curl", "-fLsS", "--retry", "2", "--retry-delay", "2",
+                "-H", f"Authorization: Bearer {token}",
+                "-H", "Accept: application/octet-stream",
+                "-o", str(target), url,
+            ],
+            check=True,
+        )
+        size_ok = expected_size is None or target.stat().st_size == expected_size
+        digest_ok = not expected_digest or sha256(target) == expected_digest
+        if size_ok and digest_ok:
+            return
+        print("download verification failed, retrying", attempt + 1, flush=True)
+    raise SystemExit(f"下载校验失败：{target.name}")
 
 
 def upload_asset(release_id: int, source: Path, name: str, token: str) -> dict:
-    url = f"{API}/repos/{REPO}/releases/{release_id}/assets?name={urllib.parse.quote(name)}"
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Accept": "application/vnd.github+json",
-        "Content-Type": "application/octet-stream",
-        "User-Agent": "OpenPdfPad-release-script",
-    }
-    req = urllib.request.Request(url, data=source.read_bytes(), headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        return json.load(resp)
+    url = f"{UPLOADS}/repos/{REPO}/releases/{release_id}/assets?name={urllib.parse.quote(name)}"
+    out = subprocess.check_output(
+        [
+            "curl", "-fLsS", "--retry", "2", "--retry-delay", "2",
+            "-X", "POST",
+            "-H", f"Authorization: Bearer {token}",
+            "-H", "Accept: application/vnd.github+json",
+            "-H", "Content-Type: application/octet-stream",
+            "--data-binary", f"@{source}",
+            url,
+        ]
+    )
+    data = json.loads(out)
+    if data.get("size") != source.stat().st_size:
+        raise SystemExit(f"上传大小不一致：{name} 本地 {source.stat().st_size} 远端 {data.get('size')}")
+    return data
 
 
 def sha256(path: Path) -> str:
@@ -213,6 +229,19 @@ def platform_of_asset(name: str) -> str | None:
     return None
 
 
+def find_reusable_asset(token: str, name: str, skip_tag: str | None) -> tuple[str, dict] | None:
+    """在最近若干次 Release 中查找可复用的同名资产。"""
+    releases = api_json("GET", f"/repos/{REPO}/releases?per_page=8", token)
+    assert isinstance(releases, list)
+    for item in releases:
+        if skip_tag and item.get("tag_name") == skip_tag:
+            continue
+        for asset in item.get("assets", []):
+            if asset["name"] == name:
+                return (item["tag_name"], asset)
+    return None
+
+
 def publish(version: str, platforms: list[str], tag: str | None, dry_run: bool) -> int:
     token = git_token()
     tag = tag or f"v{version}"
@@ -222,7 +251,6 @@ def publish(version: str, platforms: list[str], tag: str | None, dry_run: bool) 
     to_upload: list[tuple[str, Path]] = []
     tmp_dir = tempfile.TemporaryDirectory(prefix="oppdf_reuse_")
     try:
-        latest: dict | None = None
         for name in sorted(wanted):
             if name in existing:
                 print("KEEP (already on release):", name)
@@ -234,16 +262,15 @@ def publish(version: str, platforms: list[str], tag: str | None, dry_run: bool) 
                 print("LOCAL:", local, local.stat().st_size, "bytes")
                 to_upload.append((name, local))
                 continue
-            # 未在本机构建的另一端：复用最近一次 Release 的对应资产
-            if latest is None:
-                latest = get_release(token)
-            prev = next((a for a in (latest or {}).get("assets", []) if a["name"] == name), None)
-            if prev is None:
+            # 未在本机构建的另一端：从最近 Release 中复用已验证资产
+            found = find_reusable_asset(token, name, tag)
+            if found is None:
                 print("MISSING:", name, "（本地无构建且远端无可复用资产）")
                 continue
-            print("REUSE from", (latest or {}).get("tag_name"), ":", name, prev["size"], "bytes")
+            prev_tag, prev = found
+            print("REUSE from", prev_tag, ":", name, prev["size"], "bytes")
             cached = Path(tmp_dir.name) / name
-            download_asset(prev["url"], cached, token)
+            download_asset(prev["url"], cached, token, prev)
             to_upload.append((name, cached))
 
         if not dry_run and to_upload:
