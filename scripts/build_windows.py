@@ -6,6 +6,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+
+def qt_translations() -> list[Path]:
+    import PySide6
+
+    folder = Path(PySide6.__file__).resolve().parent / "Qt" / "translations"
+    return [folder / name for name in ("qtbase_zh_CN.qm", "qt_zh_CN.qm") if (folder / name).is_file()]
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -16,6 +23,9 @@ def main() -> int:
         print("请先运行：python -m pip install -r requirements-dev.txt")
         return 1
 
+    translation_args: list[str] = []
+    for qm in qt_translations():
+        translation_args.extend(["--add-data", f"{qm};translations"])
     cmd = [
         sys.executable,
         "-m",
@@ -36,6 +46,7 @@ def main() -> int:
         "pymupdf",
         "--collect-data",
         "pymupdf",
+        *translation_args,
         str(ROOT / "main.py"),
     ]
     return subprocess.call(cmd, cwd=ROOT)

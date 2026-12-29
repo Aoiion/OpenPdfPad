@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import plistlib
 import re
 import shutil
@@ -25,6 +26,14 @@ def app_version() -> str:
     text = (ROOT / "app" / "__init__.py").read_text(encoding="utf-8")
     match = re.search(r'__version__\s*=\s*"([^"]+)"', text)
     return match.group(1) if match else "0.0.0"
+
+
+def qt_translations() -> list[Path]:
+    """返回需要随包分发的 Qt 中文翻译文件。"""
+    import PySide6
+
+    folder = Path(PySide6.__file__).resolve().parent / "Qt" / "translations"
+    return [folder / name for name in ("qtbase_zh_CN.qm", "qt_zh_CN.qm") if (folder / name).is_file()]
 
 
 def ensure_icns() -> Path:
@@ -62,9 +71,19 @@ def patch_info_plist(version: str) -> None:
     subprocess.run(["plutil", "-lint", str(plist_path)], check=True)
 
 
-def stash_previous_outputs() -> None:
+def codesign_command(bundle: Path, identity: str = "-") -> list[str]:
+    """ad-hoc 签名不可带 --options runtime，否则系统拒绝加载包内 libpython dylib。"""
+    cmd = ["codesign", "--force", "--deep", "--sign", identity]
+    if identity != "-":
+        cmd.extend(["--options", "runtime", "--timestamp"])
+    return [*cmd, str(bundle)]
+
+
+def stash_previous_outputs(extra: Path | None = None) -> None:
     """把上一次构建产物移到系统临时目录，避免覆盖时大批量删除旧文件。"""
     stale = [ROOT / "dist" / APP_NAME, APP_BUNDLE]
+    if extra is not None:
+        stale.append(extra)
     if not any(path.exists() for path in stale):
         return
     stash = Path(tempfile.mkdtemp(prefix="openpdfpad_prev_"))
@@ -92,7 +111,10 @@ def main() -> int:
 
     icns = ensure_icns()
     version = app_version()
-    stash_previous_outputs()
+    stash_previous_outputs(ROOT / "dist" / "dmg_stage")
+    translation_args: list[str] = []
+    for qm in qt_translations():
+        translation_args.extend(["--add-data", f"{qm}:translations"])
     cmd = [
         sys.executable,
         "-m",
@@ -114,6 +136,7 @@ def main() -> int:
         "pymupdf",
         "--collect-data",
         "pymupdf",
+        *translation_args,
         str(ROOT / "main.py"),
     ]
     rc = subprocess.call(cmd, cwd=ROOT)
@@ -121,14 +144,26 @@ def main() -> int:
         return rc
 
     patch_info_plist(version)
+    sign_identity = os.environ.get("OPPDF_MACOS_SIGN_IDENTITY", "-")
     if shutil.which("codesign"):
-        subprocess.run(
-            ["codesign", "--force", "--deep", "--sign", "-", str(APP_BUNDLE)],
-            check=False,
-            capture_output=True,
-        )
+        subprocess.run(codesign_command(APP_BUNDLE, sign_identity), check=False, capture_output=True)
+    if sign_identity != "-":
+        notarize(APP_BUNDLE)
     register_launch_services()
 
+    # DMG 内附中文安装说明，避免无 Apple Developer ID 的 ad-hoc 签名被 Gatekeeper 拦截时用户无从下手
+    stage = ROOT / "dist" / "dmg_stage"
+    stage.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ditto", str(APP_BUNDLE), str(stage / APP_BUNDLE.name)], check=True)
+    (stage / "安装说明.txt").write_text(
+        "OpenPdfPad macOS 安装说明\n\n"
+        "1. 将 OpenPdfPad.app 拖入「应用程序」文件夹。\n"
+        "2. 首次打开若提示「已损坏，无法打开」或「来自身份不明的开发者」，"
+        "请打开「终端」执行下面命令后重新打开：\n\n"
+        "   xattr -dr com.apple.quarantine /Applications/OpenPdfPad.app\n\n"
+        "（本项目为开源免费软件，未购买 Apple Developer ID 证书时 macOS 会默认拦截临时签名应用。）\n",
+        encoding="utf-8",
+    )
     subprocess.run(
         [
             "hdiutil",
@@ -136,7 +171,7 @@ def main() -> int:
             "-volname",
             APP_NAME,
             "-srcfolder",
-            str(APP_BUNDLE),
+            str(stage),
             "-ov",
             "-format",
             "UDZO",
@@ -147,6 +182,31 @@ def main() -> int:
     print("built:", APP_BUNDLE)
     print("built:", DMG_PATH)
     return 0
+
+
+def notarize(bundle: Path) -> None:
+    """配置了 Apple Developer 凭据时自动公证，使下载后可直接双击打开。"""
+    apple_id = os.environ.get("OPPDF_APPLE_ID")
+    team_id = os.environ.get("OPPDF_APPLE_TEAM_ID")
+    app_password = os.environ.get("OPPDF_APPLE_APP_PASSWORD")
+    if not (apple_id and team_id and app_password):
+        return
+    zip_path = ROOT / "dist" / "OpenPdfPad-notarize.zip"
+    subprocess.run(
+        ["ditto", "-c", "-k", "--keepParent", str(bundle), str(zip_path)], check=True
+    )
+    submit = subprocess.run(
+        [
+            "xcrun", "notarytool", "submit", str(zip_path),
+            "--apple-id", apple_id, "--team-id", team_id, "--password", app_password,
+            "--wait",
+        ],
+        check=False, capture_output=True, text=True,
+    )
+    if submit.returncode != 0:
+        print("notarization failed:", submit.stderr[-1000:])
+        return
+    subprocess.run(["xcrun", "stapler", "staple", str(bundle)], check=False)
 
 
 if __name__ == "__main__":

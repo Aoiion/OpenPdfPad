@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import struct
 import sys
 import tempfile
 from pathlib import Path
@@ -81,6 +82,16 @@ _FONT_STYLE_SUFFIXES = (
     "semibold", "demibold", "extrabold", "ultrabold", "black", "heavy",
     "medium", "regular", "bold", "italic", "oblique", "condensed",
 )
+# macOS TTC 集合内简体中文/常规与粗体字面索引（fitz.Font(fontfile=...) 默认取 face 0，
+# 而 STHeiti Medium.ttc 的 face 0 是繁体 Heiti TC Medium，与简体原文视觉不符）
+_MACOS_TTC_FACES: dict[str, tuple[int, int]] = {
+    "STHeiti Medium.ttc": (1, 1),      # Heiti SC Medium
+    "STHeiti Light.ttc": (1, 1),       # Heiti SC Light
+    "Songti.ttc": (6, 1),              # Songti SC Regular / Bold
+    "Hiragino Sans GB.ttc": (0, 2),    # W3 / W6
+    "PingFang.ttc": (5, 5),            # PingFang SC Medium
+}
+_TTC_FACE_CACHE: dict[tuple[str, int], bytes] = {}
 _MATCH_FONT_CACHE: dict[tuple[str, bool], tuple[str, fitz.Font] | None] = {}
 
 
@@ -146,8 +157,57 @@ def _platform_font_candidates() -> dict[str, tuple[str, str]]:
     return _MACOS_FONT_CANDIDATES if sys.platform == "darwin" else _WINDOWS_FONT_CANDIDATES
 
 
+def _extract_ttc_face(path: Path, face_index: int) -> bytes | None:
+    """从 TTC 字体集合中抽出指定字面，生成独立 sfnt 字体字节流。"""
+    cache_key = (str(path), face_index)
+    if cache_key in _TTC_FACE_CACHE:
+        return _TTC_FACE_CACHE[cache_key]
+    try:
+        data = path.read_bytes()
+        tag, _major, _minor, count = struct.unpack_from(">4sHHI", data, 0)
+        if tag != b"ttcf" or face_index >= count:
+            return None
+        offset = struct.unpack_from(">I", data, 12 + face_index * 4)[0]
+        sfnt = data[offset:offset + 12]
+        num_tables = struct.unpack_from(">H", data, offset + 4)[0]
+        records = [
+            struct.unpack_from(">4sIII", data, offset + 12 + i * 16)
+            for i in range(num_tables)
+        ]
+        head_size = 12 + 16 * num_tables
+        directory = bytearray(sfnt)
+        body = bytearray()
+        for t_tag, check, t_off, t_len in records:
+            directory.extend(struct.pack(">4sIII", t_tag, check, head_size + len(body), t_len))
+            body.extend(data[t_off:t_off + t_len])
+            while len(body) % 4:
+                body.append(0)
+        result = bytes(directory + body)
+    except (OSError, struct.error):
+        return None
+    _TTC_FACE_CACHE[cache_key] = result
+    return result
+
+
+def _load_font_candidate(path: Path) -> tuple[str, fitz.Font] | None:
+    """加载系统字体；TTC 按平台字面表选择简体中文字面。"""
+    faces = _MACOS_TTC_FACES.get(path.name) if sys.platform == "darwin" else None
+    if faces is not None:
+        face_index = faces[0]
+        buffer = _extract_ttc_face(path, face_index)
+        if buffer is not None:
+            try:
+                return (f"{path}#face={face_index}", fitz.Font(fontbuffer=buffer))
+            except (OSError, RuntimeError, ValueError):
+                pass
+    try:
+        return (str(path), fitz.Font(fontfile=str(path)))
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _match_system_font(font_name: str, bold: bool = False) -> tuple[str, fitz.Font] | None:
-    """按原 PDF 字体名匹配系统完整字体，返回 (字体文件路径, fitz.Font)。"""
+    """按原 PDF 字体名匹配系统完整字体，返回 (字体资源键, fitz.Font)。"""
     if not font_name:
         return None
     key = (_normalize_basefont(font_name), bool(bold))
@@ -176,11 +236,9 @@ def _match_system_font(font_name: str, bold: bool = False) -> tuple[str, fitz.Fo
         path = _find_font_file(filename)
         if path is None:
             continue
-        try:
-            result = (str(path), fitz.Font(fontfile=str(path)))
+        result = _load_font_candidate(path)
+        if result is not None:
             break
-        except (OSError, RuntimeError, ValueError):
-            continue
     _MATCH_FONT_CACHE[key] = result
     return result
 
@@ -268,6 +326,7 @@ class PdfDocument:
         self._matched_font_used: bool = False
         self._revision: int = 0
         self._layout_cache: dict[int, dict] = {}
+        self._embedded_font_cache: dict[int, fitz.Font] = {}
 
     @property
     def revision(self) -> int:
@@ -690,9 +749,48 @@ class PdfDocument:
                 return False
         return True
 
+    def _match_embedded_font(
+        self, page: fitz.Page, font_name: str, text: str
+    ) -> tuple[str, fitz.Font] | None:
+        """优先复用页面原有嵌入字体，前提是它包含本次编辑所需的全部字形。
+
+        这样修改前后的字形、字重、字宽与 ToUnicode 完全一致，不会出现
+        「新文字与原 PDF 字体格格不入」的问题。
+        """
+        doc = self._doc
+        if doc is None or not text:
+            return None
+        family = _normalize_basefont(font_name)
+        candidates = [
+            info for info in page.get_fonts(full=True)
+            if info[1] in ("ttf", "otf", "ttc", "Type0") and info[4]
+        ]
+        candidates.sort(
+            key=lambda f: (0 if family and family in _normalize_basefont(f[3]) else 1, f[0])
+        )
+        needed = [ord(ch) for ch in text if not ch.isspace()]
+        for info in candidates[:8]:
+            xref = int(info[0])
+            cached = self._embedded_font_cache.get(xref)
+            if cached is None:
+                try:
+                    _base, _ext, _type, buf = doc.extract_font(xref)
+                    if not buf:
+                        continue
+                    ff = fitz.Font(fontbuffer=buf)
+                except (OSError, RuntimeError, ValueError):
+                    continue
+                cached = ff
+                if len(self._embedded_font_cache) > 8:
+                    self._embedded_font_cache.clear()
+                self._embedded_font_cache[xref] = cached
+            if all(cached.has_glyph(cp) for cp in needed):
+                return (info[4], cached)
+        return None
+
     @staticmethod
     def _ensure_match_font(
-        page: fitz.Page, font_path: str, fitz_font: fitz.Font
+        page: fitz.Page, font_key: str, fitz_font: fitz.Font
     ) -> str | None:
         """取得一个未被子集化的完整匹配字体资源名。
 
@@ -713,7 +811,14 @@ class PdfDocument:
             name = f"{_MATCH_FONT_NAME}_{suffix}"
             suffix += 1
         try:
-            page.insert_font(fontname=name, fontfile=font_path)
+            if "#face=" in font_key:
+                path_text, face_text = font_key.rsplit("#face=", 1)
+                buffer = _extract_ttc_face(Path(path_text), int(face_text))
+                if buffer is None:
+                    return None
+                page.insert_font(fontname=name, fontbuffer=buffer)
+            else:
+                page.insert_font(fontname=name, fontfile=font_key)
         except (OSError, RuntimeError, ValueError):
             return None
         return name
@@ -748,12 +853,15 @@ class PdfDocument:
             return False
         text = new_text.strip()
         if text:
+            embedded = self._match_embedded_font(page, font_name or "", text)
             matched = _match_system_font(font_name or "", bold)
-            if matched is not None and all(
+            if embedded is not None:
+                resource, fitz_font = embedded
+            elif matched is not None and all(
                 matched[1].has_glyph(ord(ch)) for ch in text
             ):
-                font_path, fitz_font = matched
-                resource = self._ensure_match_font(page, font_path, fitz_font)
+                font_key, fitz_font = matched
+                resource = self._ensure_match_font(page, font_key, fitz_font)
             else:
                 resource = None
             if resource is not None:
@@ -999,15 +1107,21 @@ class PdfDocument:
             self._bump()
             return True
 
-        matched = _match_system_font(font_name or first.get("font_name", ""), bold)
+        original_font = font_name or first.get("font_name", "")
+        embedded = self._match_embedded_font(page, original_font, text)
+        matched = _match_system_font(original_font, bold)
         use_match = matched is not None and all(
             matched[1].has_glyph(ord(ch)) for ch in text if not ch.isspace()
         )
-        fitz_font = matched[1] if use_match else None
+        fitz_font = embedded[1] if embedded is not None else (matched[1] if use_match else None)
         wrapped = self._wrap_text(text, wrap_width, font_size, fitz_font)
-        if use_match:
-            font_path, fitz_font = matched
-            resource = self._ensure_match_font(page, font_path, fitz_font)
+        if embedded is not None:
+            # 直接复用页面已有字体资源，字形/字重/编码与原文件完全一致
+            resource = embedded[0]
+        elif use_match:
+            assert matched is not None
+            font_key, fitz_font = matched
+            resource = self._ensure_match_font(page, font_key, fitz_font)
         else:
             resource = None
         for i, row in enumerate(wrapped):

@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
+from app.i18n import install_chinese_translator
 from app.resources import app_icon_path
 from app.theme import enable_dpi_awareness
 from app.main_window import MainWindow
@@ -28,6 +29,7 @@ def main() -> int:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
     app = QApplication(sys.argv)
+    install_chinese_translator(app)
     app.setApplicationName("OpenPdfPad")
     app.setOrganizationName("OpenPdfPad")
     icon = QIcon(str(app_icon_path()))

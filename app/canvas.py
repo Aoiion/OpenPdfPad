@@ -5,9 +5,21 @@ from __future__ import annotations
 import time
 
 import pymupdf as fitz
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF, QTextOption, QTransform, QWheelEvent
 from PySide6.QtWidgets import (
+    QGraphicsOpacityEffect,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -63,6 +75,7 @@ class PdfCanvas(QWidget):
         self._pixmap: fitz.Pixmap | None = None
         self._samples: bytes | None = None
         self._base_image: QImage | None = None
+        self._base_pixmap: QPixmap | None = None
         self._page_pixmap: QPixmap | None = None
         self._rendered_key: tuple = ()
         self._dpr: float = 1.0
@@ -190,6 +203,7 @@ class PdfCanvas(QWidget):
         self._pixmap = None
         self._samples = None
         self._base_image = None
+        self._base_pixmap = None
         self._page_pixmap = None
         self._widget_boxes = []
         self._fill_lines = []
@@ -213,9 +227,12 @@ class PdfCanvas(QWidget):
             self._pixmap.stride,
             QImage.Format_RGB888,
         )
-        # 一次性转换为 ARGB32 预乘并缓存为底图；所有编辑框叠加层在离屏 QImage 上合成，
-        # 避免 Windows 高 DPI 下在控件 QPixmap 上绘制大量框线时破坏页面文字像素。
+        # 一次性转换为 ARGB32 预乘并缓存底图 QPixmap；交互时只重绘叠加层，
+        # 不再每次鼠标移动都整页复制 32MB 图像，Retina 下明显更流畅。
         self._base_image = img.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        self._base_pixmap = QPixmap.fromImage(self._base_image)
+        self._base_pixmap.setDevicePixelRatio(self._dpr)
+        self._page_pixmap = self._base_pixmap
         self._origin = QPoint(MARGIN, MARGIN)
         # 单次解析并缓存页面布局，避免 widgets/fill_lines/text_lines/text_blocks 重复解析
         layout = self.document.page_layout(idx)
@@ -251,25 +268,12 @@ class PdfCanvas(QWidget):
         return fitz.Rect(override) if override is not None else fitz.Rect(info["rect"])
 
     def _repaint(self) -> None:
-        """状态变化时重新合成叠加层并请求重绘。"""
-        self._compose_overlay()
+        """只请求局部重绘；底图已缓存，叠加层在 paintEvent 中直接绘制。"""
         super().update()
 
     def _compose_overlay(self) -> None:
-        """在离屏底图副本上合成编辑框/控制点/智能参考线，缓存为 QPixmap。"""
-        if self._base_image is None:
-            self._page_pixmap = None
-            return
-        img = QImage(self._base_image)
-        painter = QPainter(img)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setTransform(QTransform.fromScale(self._dpr, self._dpr))
-        painter.translate(-self._origin.x(), -self._origin.y())
-        visible = self.rect()
-        self._paint_overlays(painter, visible)
-        painter.end()
-        self._page_pixmap = QPixmap.fromImage(img)
-        self._page_pixmap.setDevicePixelRatio(self._dpr)
+        """兼容旧调用：底图与叠加层已分离，无需再做整页离屏合成。"""
+        return
 
     def sizeHint(self) -> QSize:  # noqa: N802
         if self._page_pixmap is not None:
@@ -626,15 +630,21 @@ class PdfCanvas(QWidget):
             painter.drawPolyline(QPolygonF(self._ink_points))
 
     def paintEvent(self, event) -> None:  # noqa: N802
-        """控件只负责贴出已合成好的 QPixmap，杜绝高 DPI 下叠加绘制破坏页面文字。"""
+        """先贴缓存底图，再在独立 painter 状态中绘制编辑框叠加层。"""
         painter = QPainter(self)
-        if self._page_pixmap is not None:
+        if self._base_pixmap is not None:
             x, y = self._origin.x(), self._origin.y()
-            w = int(self._page_pixmap.width() / self._dpr)
-            h = int(self._page_pixmap.height() / self._dpr)
-            painter.drawPixmap(QPoint(x + 2, y + 3), self._page_pixmap)
+            w = int(self._base_pixmap.width() / self._dpr)
+            h = int(self._base_pixmap.height() / self._dpr)
+            painter.drawPixmap(QPoint(x + 2, y + 3), self._base_pixmap)
             painter.setPen(QPen(QColor(0, 0, 0, 55), 1))
             painter.drawRect(QRect(x, y, w, h))
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            painter.setTransform(QTransform.fromScale(self._dpr, self._dpr))
+            painter.translate(-x, -y)
+            self._paint_overlays(painter, self.rect())
+            painter.restore()
 
     # ---------- 内联文字编辑 ----------
 
@@ -667,9 +677,24 @@ class PdfCanvas(QWidget):
         self._editor_button = button
         editor.raise_()
         editor.show()
+        self._animate_editor_appear(editor)
         button.raise_()
         button.show()
         editor.setFocus()
+
+    @staticmethod
+    def _animate_editor_appear(widget: QWidget) -> None:
+        """内联编辑器淡入过渡，动画结束后移除效果避免影响输入性能。"""
+        effect = QGraphicsOpacityEffect(widget)
+        effect.setOpacity(0.0)
+        widget.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", widget)
+        anim.setDuration(140)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.finished.connect(lambda: widget.setGraphicsEffect(None))
+        anim.start()
 
     def _open_inline_edit(
         self,
@@ -738,6 +763,7 @@ class PdfCanvas(QWidget):
         self._field_bold = bold
         editor.raise_()
         editor.show()
+        self._animate_editor_appear(editor)
         editor.setFocus()
         if value:
             editor.selectAll()

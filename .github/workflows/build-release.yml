@@ -64,6 +64,11 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
       - name: Build app and dmg
+        env:
+          OPPDF_MACOS_SIGN_IDENTITY: ${{ secrets.OPPDF_MACOS_SIGN_IDENTITY }}
+          OPPDF_APPLE_ID: ${{ secrets.OPPDF_APPLE_ID }}
+          OPPDF_APPLE_TEAM_ID: ${{ secrets.OPPDF_APPLE_TEAM_ID }}
+          OPPDF_APPLE_APP_PASSWORD: ${{ secrets.OPPDF_APPLE_APP_PASSWORD }}
         run: python scripts/build_macos.py
       - uses: actions/upload-artifact@v4
         with:

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QImage, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -12,6 +13,7 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QFileDialog,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -57,6 +59,68 @@ TOOL_HINTS = {
 }
 
 
+class _Toast(QFrame):
+    """带淡入/上滑过渡的非阻塞提示条，用于保存成功等轻量反馈。"""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.setObjectName("oppdfToast")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(16, 10, 16, 10)
+        self.label = QLabel("")
+        self.label.setWordWrap(True)
+        layout.addWidget(self.label)
+        self.setStyleSheet(
+            "#oppdfToast { background:#1F2937; color:#FFFFFF; border-radius:8px; }"
+            "#oppdfToast QLabel { color:#FFFFFF; font-size:13px; }"
+        )
+        self._effect = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(self._effect)
+        self._fade = QPropertyAnimation(self._effect, b"opacity", self)
+        self._slide = QPropertyAnimation(self, b"pos", self)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self._fade_out)
+        self.hide()
+
+    def pop(self, message: str, duration: int = 2800) -> None:
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        self.label.setText(message)
+        self.adjustSize()
+        self.setMinimumWidth(min(320, max(220, self.width())))
+        x = max(12, (parent.width() - self.width()) // 2)
+        y = max(12, parent.height() - self.height() - 28)
+        self.move(x, y + 12)
+        self.raise_()
+        self.show()
+        self._fade.stop()
+        self._slide.stop()
+        self._fade.setDuration(160)
+        self._fade.setStartValue(0.0)
+        self._fade.setEndValue(1.0)
+        self._fade.setEasingCurve(QEasingCurve.OutCubic)
+        self._slide.setDuration(200)
+        self._slide.setStartValue(QPoint(x, y + 12))
+        self._slide.setEndValue(QPoint(x, y))
+        self._slide.setEasingCurve(QEasingCurve.OutCubic)
+        self._fade.start()
+        self._slide.start()
+        self._hide_timer.start(duration)
+
+    def _fade_out(self) -> None:
+        if not self.isVisible():
+            return
+        self._fade.stop()
+        self._fade.setDuration(220)
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.finished.connect(self.hide)
+        self._fade.start()
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -66,6 +130,8 @@ class MainWindow(QMainWindow):
         self._zoom = 1.0
         self._text_color = DEFAULT_TEXT_COLOR
         self._thumb_pixmaps: list = []
+        self._original_path: str | None = None
+        self._saved_copy_path: str | None = None
 
         self.setWindowTitle(APP_TITLE)
         self.resize(1380, 900)
@@ -115,6 +181,8 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.status_hint, 1)
         self.statusBar().addPermanentWidget(self.status_page)
         self.statusBar().addPermanentWidget(self.status_zoom)
+
+        self._toast = _Toast(self)
 
     def _build_actions(self) -> None:
         bar = self.menuBar()
@@ -268,8 +336,11 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.fit_width)
 
     def open_dialog(self) -> None:
+        # macOS 原生 NSOpenPanel 跟随系统语言（英文系统下全英文），
+        # 使用 Qt 对话框并加载 qtbase_zh_CN.qm 保证中文界面一致
+        options = QFileDialog.Option.DontUseNativeDialog if sys.platform == "darwin" else QFileDialog.Option(0)
         path, _ = QFileDialog.getOpenFileName(
-            self, "打开 PDF", "", "PDF 文件 (*.pdf);;所有文件 (*.*)"
+            self, "打开 PDF", "", "PDF 文件 (*.pdf);;所有文件 (*.*)", options=options
         )
         if path:
             self.open_file(path)
@@ -280,43 +351,51 @@ class MainWindow(QMainWindow):
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "打开失败", f"无法打开 PDF：\n{exc}")
             return
+        self._original_path = str(Path(path).resolve())
+        self._saved_copy_path = None
         self.canvas.set_document(self.document, 0)
         self._title_changed()
         self._update_state()
         self.status_hint.setText(path)
         QTimer.singleShot(0, self.fit_width)
 
+    def _show_toast(self, message: str) -> None:
+        self._toast.pop(message)
+        self.status_hint.setText(message)
+
     def save(self) -> None:
-        if self.document.path and self.document.dirty:
-            try:
-                self.document.save_as(self.document.path)
-                self._update_state()
-                self.status_hint.setText("已保存：" + self.document.path)
-            except Exception as exc:  # noqa: BLE001
-                box = QMessageBox(self)
-                box.setWindowTitle("保存失败")
-                box.setIcon(QMessageBox.Warning)
-                box.setText(str(exc))
-                save_as_btn = box.addButton("另存为…", QMessageBox.ActionRole)
-                box.addButton(QMessageBox.Ok)
-                box.exec()
-                if box.clickedButton() is save_as_btn:
-                    self.save_as()
-        else:
-            self.save_as()
+        """「保存」默认走另存为，绝不覆盖用户打开的原文件。"""
+        self.save_as()
 
     def save_as(self) -> None:
         if self.document.page_count == 0:
+            self._show_toast("请先打开一个 PDF 文件")
             return
-        suggested = self.document.path or str(Path.home() / "未命名.pdf")
-        path, _ = QFileDialog.getSaveFileName(self, "另存为 PDF", suggested, "PDF 文件 (*.pdf)")
+        base = self._saved_copy_path or self.document.path
+        if base:
+            suggested = base
+        else:
+            suggested = str(Path.home() / "未命名.pdf")
+        # 首次从原文件另存时，默认给出带后缀的新文件名，避免误覆盖原文件
+        if self._original_path and not self._saved_copy_path:
+            original = Path(self._original_path)
+            suggested = str(original.with_name(f"{original.stem}-已编辑.pdf"))
+        options = QFileDialog.Option.DontUseNativeDialog if sys.platform == "darwin" else QFileDialog.Option(0)
+        path, _ = QFileDialog.getSaveFileName(
+            self, "另存为 PDF（原文件不会被修改）", suggested, "PDF 文件 (*.pdf)", options=options
+        )
         if not path:
             return
+        target = Path(path).resolve()
+        if self._original_path and target == Path(self._original_path):
+            self._show_toast("为保护原文件，请另选一个新文件名保存")
+            return
         try:
-            self.document.save_as(path)
+            self.document.save_as(target)
+            self._saved_copy_path = str(target)
             self._title_changed()
             self._update_state()
-            self.status_hint.setText("已保存：" + self.document.path)
+            self._show_toast(f"已另存为：{target.name}（原文件未修改）")
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, "保存失败", str(exc))
 
