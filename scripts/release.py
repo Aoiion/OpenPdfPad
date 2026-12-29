@@ -99,18 +99,19 @@ def download_asset(url: str, target: Path, token: str, expected: dict | None = N
     """用 curl 下载并校验大小/摘要，避免大文件传输被中途截断而静默损坏。"""
     expected_size = (expected or {}).get("size")
     expected_digest = (expected or {}).get("digest", "").split(":", 1)[-1]
-    for attempt in range(3):
-        subprocess.run(
+    for attempt in range(4):
+        result = subprocess.run(
             [
                 "curl", "-fLsS", "--retry", "2", "--retry-delay", "2",
+                "--max-time", "900", "--speed-time", "30", "--speed-limit", "10000",
                 "-H", f"Authorization: Bearer {token}",
                 "-H", "Accept: application/octet-stream",
                 "-o", str(target), url,
             ],
-            check=True,
+            check=False,
         )
-        size_ok = expected_size is None or target.stat().st_size == expected_size
-        digest_ok = not expected_digest or sha256(target) == expected_digest
+        size_ok = result.returncode == 0 and (expected_size is None or target.stat().st_size == expected_size)
+        digest_ok = size_ok and (not expected_digest or sha256(target) == expected_digest)
         if size_ok and digest_ok:
             return
         print("download verification failed, retrying", attempt + 1, flush=True)
