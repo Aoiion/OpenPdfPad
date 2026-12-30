@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 APP_NAME = "OpenPdfPad"
-APP_VERSION = "0.5.3"
+APP_VERSION = "0.5.4"
 UNINSTALL_KEY = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{APP_NAME}"
 CONTEXT_KEY = r"Software\Classes\SystemFileAssociations\.pdf\shell\OpenPdfPad"
 SYSTEM_CONTEXT_KEY = r"SOFTWARE\Classes\SystemFileAssociations\.pdf\shell\OpenPdfPad"

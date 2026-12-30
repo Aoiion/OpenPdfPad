@@ -141,6 +141,20 @@ def test_macos_pkg_payload_keeps_app_extension(tmp_path):
     assert not (root / "OpenPdfPad").exists()
 
 
+def test_overlay_uses_logical_coords_and_clean_default(qapp):
+    """Retina 下叠加层不能重复乘 DPR，否则框线放大错位并溢出页面；默认只显示悬停/选中框。"""
+    import inspect
+
+    from app.canvas import PdfCanvas
+
+    canvas = PdfCanvas()
+    assert canvas._show_boxes is False
+    source = inspect.getsource(PdfCanvas.paintEvent)
+    assert "setTransform" not in source, "Qt 已自动按 DPR 缩放，不可再乘设备像素比"
+    assert "translate(-x" not in source, "叠加层坐标已含 origin，不可再次平移"
+    assert "setClipRect" in source, "叠加层必须裁剪在页面范围内"
+
+
 @pytest.mark.skipif(os.sys.platform != "darwin", reason="pkgbuild 仅 macOS 可用")
 def test_macos_pkg_postinstall_fixes_bundle_relocation(tmp_path, monkeypatch):
     """pkg 必须带 postinstall 兜底：Installer 重定向后仍把应用纠正到 /Applications。"""

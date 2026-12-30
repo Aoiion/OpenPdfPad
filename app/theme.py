@@ -21,6 +21,7 @@ LIGHT_PALETTE = {
     "accent_hover": "#005A9E",
     "accent_text": "#FFFFFF",
     "selection": "#CCE4FF",
+    "selection_text": "#1B1B1B",
     "canvas_bg": "#F0F0F0",
 }
 
@@ -36,6 +37,7 @@ DARK_PALETTE = {
     "accent_hover": "#6BCBFF",
     "accent_text": "#0B1B26",
     "selection": "#264F78",
+    "selection_text": "#F5F5F5",
     "canvas_bg": "#2E2E2E",
 }
 
@@ -142,15 +144,167 @@ QSpinBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit, QComboBox {{
     selection-background-color: {selection};
 }}
 QLineEdit#widgetEditor, QPlainTextEdit#pageEditor {{
-    background: #FFFFFF;
-    color: #111111;
-    border: 2px solid #1473E6;
-    border-radius: 3px;
-    padding: 1px 4px;
+    background: {surface};
+    color: {text};
+    border: 1px solid {accent};
+    border-radius: 6px;
+    padding: 2px 6px;
     font-size: 13px;
-    selection-background-color: #CCE4FF;
+    selection-background-color: {selection};
+    selection-color: {selection_text};
 }}
-QPushButton#colorButton {{ color: #111111; font-weight: bold; }}
+QPushButton#colorButton {{ color: {text}; font-weight: bold; }}
+QSplitter::handle {{ background: {border}; }}
+QToolTip {{
+    background: {surface};
+    color: {text};
+    border: 1px solid {border};
+    padding: 4px 6px;
+}}
+"""
+
+# macOS 使用系统强调色、圆角控件与柔和选中态，避免 Fusion 的 Windows 风格观感
+MACOS_LIGHT_PALETTE = {
+    "bg": "#ECECEF",
+    "surface": "#FFFFFF",
+    "surface_alt": "#E5E5EA",
+    "toolbar": "#F6F6F8",
+    "border": "#D1D1D6",
+    "control_border": "#C6C6C8",
+    "text": "#1C1C1E",
+    "muted": "#6E6E73",
+    "accent": "#007AFF",
+    "accent_hover": "#0066D6",
+    "accent_text": "#FFFFFF",
+    "accent_soft": "#E8F2FF",
+    "accent_soft_border": "#B9D8FF",
+    "selection": "#007AFF",
+    "selection_text": "#FFFFFF",
+    "canvas_bg": "#E8E8ED",
+}
+
+MACOS_DARK_PALETTE = {
+    "bg": "#1E1E20",
+    "surface": "#2C2C2E",
+    "surface_alt": "#3A3A3C",
+    "toolbar": "#28282A",
+    "border": "#3A3A3C",
+    "control_border": "#48484A",
+    "text": "#F5F5F7",
+    "muted": "#98989D",
+    "accent": "#0A84FF",
+    "accent_hover": "#409CFF",
+    "accent_text": "#FFFFFF",
+    "accent_soft": "#1C3A5E",
+    "accent_soft_border": "#0A84FF",
+    "selection": "#0A84FF",
+    "selection_text": "#FFFFFF",
+    "canvas_bg": "#1C1C1E",
+}
+
+MACOS_QSS_TEMPLATE = """
+QMainWindow, QWidget#root {{
+    background: {bg};
+    color: {text};
+    font-family: -apple-system, "SF Pro Text", "PingFang SC", sans-serif;
+}}
+QMenuBar {{
+    background: {toolbar};
+    color: {text};
+    border-bottom: 1px solid {border};
+    padding: 2px 8px;
+}}
+QMenuBar::item {{ background: transparent; padding: 5px 11px; border-radius: 5px; }}
+QMenuBar::item:selected {{ background: {surface_alt}; }}
+QMenu {{
+    background: {surface};
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 6px;
+}}
+QMenu::item {{ padding: 6px 26px; border-radius: 5px; }}
+QMenu::item:selected {{ background: {accent}; color: {accent_text}; }}
+QToolBar {{
+    background: {toolbar};
+    border-bottom: 1px solid {border};
+    spacing: 4px;
+    padding: 5px 10px;
+}}
+QToolButton, QPushButton {{
+    background: transparent;
+    color: {text};
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 13px;
+}}
+QToolButton:hover, QPushButton:hover {{
+    background: {surface_alt};
+    border-color: {border};
+}}
+QToolButton:checked {{
+    background: {accent_soft};
+    color: {accent};
+    border-color: {accent_soft_border};
+}}
+QPushButton:checked {{
+    background: {accent};
+    color: {accent_text};
+    border-color: {accent};
+}}
+QToolButton:disabled, QPushButton:disabled {{
+    color: {muted};
+    background: transparent;
+    border-color: transparent;
+}}
+QPushButton#primary {{
+    background: {accent};
+    color: {accent_text};
+    border: 1px solid {accent};
+}}
+QPushButton#primary:hover {{ background: {accent_hover}; }}
+QLabel {{ color: {text}; font-size: 13px; }}
+QLabel#muted {{ color: {muted}; }}
+QDockWidget {{ titlebar-close-icon: none; color: {text}; background: {bg}; }}
+QDockWidget::title {{
+    background: {toolbar};
+    border-bottom: 1px solid {border};
+    padding: 6px 10px;
+    text-align: left;
+}}
+QListWidget {{ background: {surface}; color: {text}; border: none; outline: none; }}
+QListWidget::item {{ border-radius: 6px; padding: 6px; margin: 2px 4px; }}
+QListWidget::item:selected {{ background: {accent}; color: {accent_text}; }}
+QScrollArea {{ background: {canvas_bg}; border: none; }}
+QWidget#pdfCanvas {{ background: {canvas_bg}; }}
+QStatusBar {{
+    background: {toolbar};
+    color: {muted};
+    border-top: 1px solid {border};
+    font-size: 12px;
+}}
+QStatusBar::item {{ border: none; }}
+QSpinBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit, QComboBox {{
+    background: {surface};
+    color: {text};
+    border: 1px solid {control_border};
+    border-radius: 6px;
+    padding: 4px 8px;
+    selection-background-color: {selection};
+    selection-color: {selection_text};
+}}
+QLineEdit#widgetEditor, QPlainTextEdit#pageEditor {{
+    background: {surface};
+    color: {text};
+    border: 1px solid {accent};
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 13px;
+    selection-background-color: {selection};
+    selection-color: {selection_text};
+}}
+QPushButton#colorButton {{ color: {text}; font-weight: bold; }}
 QSplitter::handle {{ background: {border}; }}
 QToolTip {{
     background: {surface};
@@ -236,9 +390,19 @@ def apply_dwm_window_effects(win_id: int, dark: bool) -> None:
 
 
 def apply_theme(app: QApplication, dark: bool) -> None:
-    """应用 Fluent 风格样式表与配套 QPalette（与系统深浅色解耦）。"""
-    app.setStyle("Fusion")
-    palette = DARK_PALETTE if dark else LIGHT_PALETTE
+    """应用平台原生风格样式表与配套 QPalette。
+
+    macOS 使用 Qt 原生 macOS 样式 + 系统强调色 QSS，保留原生滚动条、焦点环与字体渲染；
+    Windows 沿用 Fluent 风格 QSS。
+    """
+    macos = sys.platform == "darwin"
+    app.setStyle("macOS" if macos else "Fusion")
+    if macos:
+        palette = MACOS_DARK_PALETTE if dark else MACOS_LIGHT_PALETTE
+        qss = MACOS_QSS_TEMPLATE
+    else:
+        palette = DARK_PALETTE if dark else LIGHT_PALETTE
+        qss = QSS_TEMPLATE
     qpal = QPalette()
     qpal.setColor(QPalette.Window, QColor(palette["bg"]))
     qpal.setColor(QPalette.WindowText, QColor(palette["text"]))
@@ -250,6 +414,6 @@ def apply_theme(app: QApplication, dark: bool) -> None:
     qpal.setColor(QPalette.Button, QColor(palette["toolbar"]))
     qpal.setColor(QPalette.ButtonText, QColor(palette["text"]))
     qpal.setColor(QPalette.Highlight, QColor(palette["selection"]))
-    qpal.setColor(QPalette.HighlightedText, QColor(palette["text"]))
+    qpal.setColor(QPalette.HighlightedText, QColor(palette["selection_text"]))
     app.setPalette(qpal)
-    app.setStyleSheet(QSS_TEMPLATE.format(**palette))
+    app.setStyleSheet(qss.format(**palette))

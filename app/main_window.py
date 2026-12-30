@@ -297,6 +297,7 @@ class MainWindow(QMainWindow):
         self.boxes_act = action(
             view_menu, "显示所有文本框外框", self._toggle_boxes, None, True, checkable=True
         )
+        self.boxes_act.setChecked(self.canvas._show_boxes)
         view_menu.addSeparator()
         action(view_menu, "顺时针旋转当前页", self.rotate_page, "Ctrl+R")
         action(view_menu, "在下方插入空白页", self.insert_page, "Ctrl+Insert")

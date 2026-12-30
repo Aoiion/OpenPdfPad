@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import time
 
 import pymupdf as fitz
@@ -17,7 +18,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF, QTextOption, QTransform, QWheelEvent
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF, QTextOption, QWheelEvent
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QPlainTextEdit,
@@ -43,6 +44,12 @@ MARGIN = 32
 DPI_SCALE = 96.0 / 72.0
 HIT_PAD_X = 1.5   # PDF 点：文字行命中横向容差
 HIT_PAD_Y = 3.0   # PDF 点：文字行命中纵向容差（小字号更易点中）
+IS_MACOS = sys.platform == "darwin"
+ACCENT = QColor(0, 122, 255) if IS_MACOS else QColor(20, 115, 230)
+ACCENT_HOVER = QColor(0, 122, 255) if IS_MACOS else QColor(40, 130, 240)
+IDLE_BORDER = QColor(199, 199, 204) if IS_MACOS else QColor(190, 202, 218)
+FIELD_BORDER = QColor(0, 122, 255, 110) if IS_MACOS else QColor(140, 185, 235)
+GUIDE_COLOR = QColor(52, 199, 89) if IS_MACOS else QColor(0, 176, 80)
 
 
 class _InlineTextEdit(QPlainTextEdit):
@@ -85,7 +92,7 @@ class PdfCanvas(QWidget):
         self._fill_lines: list[tuple[fitz.Rect, dict]] = []
         self._text_lines: list[tuple[fitz.Rect, dict]] = []
         self._text_blocks: list[tuple[fitz.Rect, dict]] = []
-        self._show_boxes: bool = True
+        self._show_boxes: bool = False  # 默认保持页面干净，悬停/选中再显示编辑框
         self._align: int = 0
         self._hover_target: tuple[str, int] | None = None
         self._selected: tuple[str, int] | None = None
@@ -421,11 +428,11 @@ class PdfCanvas(QWidget):
         之后所有只描边的 drawRect 都会把编辑框整块填白，导致其他编辑栏文字消失。
         """
         painter.save()
-        pen = QPen(color or QColor(20, 115, 230), 1.2)
+        pen = QPen(color or ACCENT, 1.2)
         brush = QColor(255, 255, 255)
         painter.setPen(pen)
         painter.setBrush(brush)
-        r = 2.6
+        r = 3.0 if IS_MACOS else 2.6
         for pt in cls._handle_points(box):
             painter.drawEllipse(pt, r, r)
         painter.restore()
@@ -434,8 +441,8 @@ class PdfCanvas(QWidget):
     def _draw_marker(painter: QPainter, x: float, y: float, size: float = 3.5) -> None:
         """Acrobat 对齐参考线端点的小菱形标记。"""
         painter.save()
-        painter.setBrush(QColor(0, 176, 80))
-        painter.setPen(QPen(QColor(0, 140, 64), 0.8))
+        painter.setBrush(GUIDE_COLOR)
+        painter.setPen(QPen(GUIDE_COLOR.darker(120), 0.8))
         painter.drawPolygon(
             QPolygonF(
                 [
@@ -454,7 +461,7 @@ class PdfCanvas(QWidget):
     ) -> None:
         """Acrobat 式绿色双箭头间距标注（含数值）。"""
         painter.save()
-        color = QColor(0, 176, 80, 220)
+        color = QColor(GUIDE_COLOR.red(), GUIDE_COLOR.green(), GUIDE_COLOR.blue(), 220)
         painter.setPen(QPen(color, 1.0))
         painter.setBrush(color)
         if axis == "h":
@@ -475,7 +482,7 @@ class PdfCanvas(QWidget):
         metrics = painter.fontMetrics()
         tw, th = metrics.horizontalAdvance(label) + 4, metrics.height()
         painter.fillRect(QRectF(tx - 2, ty - th, tw, th), QColor(255, 255, 255, 225))
-        painter.setPen(QPen(QColor(0, 130, 58), 1.0))
+        painter.setPen(QPen(GUIDE_COLOR.darker(130), 1.0))
         painter.drawText(QPointF(tx, ty - 2), label)
         painter.restore()
 
@@ -489,7 +496,7 @@ class PdfCanvas(QWidget):
         px0, py0 = self._origin.x(), self._origin.y()
         px1, py1 = px0 + page.rect.width * self._scale, py0 + page.rect.height * self._scale
         box = self._pdf_to_widget(moved)
-        guide = QColor(0, 176, 80, 225)
+        guide = QColor(GUIDE_COLOR.red(), GUIDE_COLOR.green(), GUIDE_COLOR.blue(), 225)
         painter.setPen(QPen(guide, 1.0, Qt.SolidLine))
         for line in snap_info.get("lines", []):
             axis, pos, other = line
@@ -514,75 +521,89 @@ class PdfCanvas(QWidget):
         for spacing in snap_info.get("spacings", []):
             self._draw_spacing_bar(painter, *spacing)
 
+    def _draw_outline(
+        self, painter: QPainter, box: QRectF, *, hovered: bool, selected: bool,
+        idle_alpha: int = 0, radius: float = 0.0,
+    ) -> None:
+        """macOS 圆角柔和描边；所有控制点绘制均 save/restore，避免画刷污染。"""
+        painter.setBrush(Qt.NoBrush)
+        if selected or hovered:
+            painter.fillRect(box, QColor(ACCENT.red(), ACCENT.green(), ACCENT.blue(), 30 if selected else 20))
+            painter.setPen(QPen(ACCENT, 1.7 if selected else 1.4))
+        else:
+            if idle_alpha:
+                painter.fillRect(box, QColor(ACCENT.red(), ACCENT.green(), ACCENT.blue(), idle_alpha))
+            painter.setPen(QPen(FIELD_BORDER, 1.0))
+        if radius > 0:
+            painter.drawRoundedRect(box, radius, radius)
+        else:
+            painter.drawRect(box)
+        if selected:
+            self._draw_handles(painter, box)
+
     def _paint_overlays(self, painter: QPainter, visible: QRect) -> None:
-        """把所有可交互框线与参考线绘制到离屏 QImage（逻辑坐标）。"""
-        # 所有编辑框只描边不填充；任何控制点/间距标注都必须 save/restore 画刷，
+        """绘制可交互框线与参考线（使用 Qt 逻辑坐标，由系统自动按 DPR 缩放）。"""
+        # 任何控制点/间距标注都必须 save/restore 画刷，
         # 否则白色实心画刷会污染后续 drawRect，使其他编辑栏的文字被整块填白。
         painter.setBrush(Qt.NoBrush)
-        # 表单字段与下划线填空位：常驻淡蓝提示，与 Acrobat 的填表体验一致
+        radius = 4.0 if IS_MACOS else 0.0
+
+        # 表单字段与下划线填空位：极淡的提示轮廓，悬停/选中时再突出
         if self.tool in (TOOL_EDIT, TOOL_TEXT):
             for index, (rect, _info) in enumerate(self._widget_boxes):
                 box = self._pdf_to_widget(rect)
                 if not box.intersects(visible):
                     continue
-                hovered = self._hover_target == ("widget", index)
-                selected = self._selected == ("widget", index) and not self._box_dragging
-                painter.setBrush(Qt.NoBrush)
-                painter.fillRect(box, QColor(20, 115, 230, 55 if selected else 45 if hovered else 20))
-                painter.setPen(
-                    QPen(QColor(20, 115, 230) if (selected or hovered) else QColor(140, 185, 235),
-                         1.8 if selected else 1.5 if hovered else 1.0)
+                self._draw_outline(
+                    painter, box,
+                    hovered=self._hover_target == ("widget", index),
+                    selected=self._selected == ("widget", index) and not self._box_dragging,
+                    idle_alpha=14,
+                    radius=radius,
                 )
-                painter.drawRect(box)
-                if selected:
-                    self._draw_handles(painter, box)
             for index, (rect, _info) in enumerate(self._fill_lines):
                 box = self._pdf_to_widget(
                     fitz.Rect(rect.x0 - 2, rect.y0 - 16, rect.x1 + 2, rect.y0 + 4)
                 )
                 if not box.intersects(visible):
                     continue
-                hovered = self._hover_target == ("line", index)
-                selected = self._selected == ("line", index) and not self._box_dragging
-                painter.setBrush(Qt.NoBrush)
-                painter.fillRect(box, QColor(20, 115, 230, 50 if selected else 40 if hovered else 18))
-                painter.setPen(
-                    QPen(QColor(20, 115, 230) if (selected or hovered) else QColor(140, 185, 235),
-                         1.5 if (selected or hovered) else 1.0)
+                self._draw_outline(
+                    painter, box,
+                    hovered=self._hover_target == ("line", index),
+                    selected=self._selected == ("line", index) and not self._box_dragging,
+                    idle_alpha=12,
+                    radius=radius,
                 )
-                painter.drawRect(box)
-                if selected:
-                    self._draw_handles(painter, box)
 
-        # 编辑模式下把所有可修改的文字块渲染成 Adobe 式编辑框
-        # 注意：Windows 高 DPI 下 Qt 绘制大量「半透明虚线矩形」会破坏底层 QPixmap
-        # 的像素（表现为文字突然变空白），因此统一使用不透明实线浅灰描边。
-        if self.tool == TOOL_EDIT and self._show_boxes:
+        # 文字块：默认仅在悬停/选中时显示，避免整页布满杂乱框线；
+        # 可在「视图 → 显示所有文本框外框」中开启常驻外框。
+        if self.tool == TOOL_EDIT:
             for index, (rect, _info) in enumerate(self._text_blocks):
                 hovered = self._hover_target == ("text", index)
                 selected = self._selected == ("text", index)
                 if self._box_dragging and selected:
+                    continue
+                if not (self._show_boxes or hovered or selected):
                     continue
                 box = self._pdf_to_widget(rect)
                 if not box.intersects(visible):
                     continue
                 painter.setBrush(Qt.NoBrush)
                 if selected:
-                    painter.fillRect(box, QColor(20, 115, 230, 28))
-                    painter.setPen(QPen(QColor(20, 115, 230), 2))
-                    painter.drawRect(box)
-                    self._draw_handles(painter, box)
+                    painter.fillRect(box, QColor(ACCENT.red(), ACCENT.green(), ACCENT.blue(), 22))
+                    painter.setPen(QPen(ACCENT, 1.8))
+                elif hovered:
+                    painter.setPen(QPen(ACCENT_HOVER, 1.4))
                 else:
-                    painter.setPen(
-                        QPen(
-                            QColor(40, 130, 240) if hovered else QColor(190, 202, 218),
-                            1.5 if hovered else 1.0,
-                            Qt.SolidLine,
-                        )
-                    )
+                    painter.setPen(QPen(IDLE_BORDER, 0.8))
+                if radius > 0:
+                    painter.drawRoundedRect(box, 3.0, 3.0)
+                else:
                     painter.drawRect(box)
+                if selected:
+                    self._draw_handles(painter, box)
 
-        # 拖拽编辑框：Adobe 式绿色智能对齐参考线 + 吸附间距标注
+        # 拖拽编辑框：智能对齐参考线 + 吸附间距标注
         if self._box_dragging and (self._press_target or self._selected) is not None:
             kind, index = self._press_target or self._selected
             rects = {
@@ -599,20 +620,27 @@ class PdfCanvas(QWidget):
                 )
                 self._draw_smart_guides(painter, moved, self._snap_info)
                 box = self._pdf_to_widget(moved)
-                guide_color = QColor(0, 176, 80) if self._shift_align else QColor(20, 115, 230)
+                guide_color = GUIDE_COLOR if self._shift_align else ACCENT
                 painter.setBrush(Qt.NoBrush)
-                painter.fillRect(box, QColor(0, 176, 80, 32) if self._shift_align else QColor(20, 115, 230, 45))
-                painter.setPen(QPen(guide_color, 1.8, Qt.SolidLine))
-                painter.drawRect(box)
+                painter.fillRect(box, QColor(GUIDE_COLOR.red(), GUIDE_COLOR.green(), GUIDE_COLOR.blue(), 28)
+                                 if self._shift_align else QColor(ACCENT.red(), ACCENT.green(), ACCENT.blue(), 36))
+                painter.setPen(QPen(guide_color, 1.7, Qt.SolidLine))
+                if radius > 0:
+                    painter.drawRoundedRect(box, radius, radius)
+                else:
+                    painter.drawRect(box)
                 self._draw_handles(painter, box, guide_color)
 
         if self._resizing is not None and self._resize_rect is not None:
             box = self._pdf_to_widget(self._resize_rect)
             painter.setBrush(Qt.NoBrush)
-            painter.fillRect(box, QColor(0, 176, 80, 28))
-            painter.setPen(QPen(QColor(0, 176, 80), 1.8, Qt.SolidLine))
-            painter.drawRect(box)
-            self._draw_handles(painter, box, QColor(0, 176, 80))
+            painter.fillRect(box, QColor(GUIDE_COLOR.red(), GUIDE_COLOR.green(), GUIDE_COLOR.blue(), 26))
+            painter.setPen(QPen(GUIDE_COLOR, 1.7, Qt.SolidLine))
+            if radius > 0:
+                painter.drawRoundedRect(box, radius, radius)
+            else:
+                painter.drawRect(box)
+            self._draw_handles(painter, box, GUIDE_COLOR)
 
         if self._drag_origin is not None and self._drag_current is not None:
             painter.setBrush(Qt.NoBrush)
@@ -621,8 +649,8 @@ class PdfCanvas(QWidget):
                 painter.setPen(QPen(QColor(220, 170, 0), 2, Qt.DashLine))
                 painter.setBrush(QColor(255, 235, 100, 80))
             else:
-                painter.setPen(QPen(QColor(20, 115, 230), 2, Qt.DashLine))
-                painter.setBrush(QColor(20, 115, 230, 30))
+                painter.setPen(QPen(ACCENT, 2, Qt.DashLine))
+                painter.setBrush(QColor(ACCENT.red(), ACCENT.green(), ACCENT.blue(), 30))
             painter.drawRect(rect)
 
         if len(self._ink_points) >= 2:
@@ -636,13 +664,17 @@ class PdfCanvas(QWidget):
             x, y = self._origin.x(), self._origin.y()
             w = int(self._base_pixmap.width() / self._dpr)
             h = int(self._base_pixmap.height() / self._dpr)
-            painter.drawPixmap(QPoint(x + 2, y + 3), self._base_pixmap)
-            painter.setPen(QPen(QColor(0, 0, 0, 55), 1))
+            painter.drawPixmap(QPoint(x, y), self._base_pixmap)
+            painter.setPen(QPen(QColor(0, 0, 0, 28) if IS_MACOS else QColor(0, 0, 0, 55), 1))
             painter.drawRect(QRect(x, y, w, h))
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing, True)
-            painter.setTransform(QTransform.fromScale(self._dpr, self._dpr))
-            painter.translate(-x, -y)
+            # Qt 6 的 QWidget painter 已自动按设备像素比缩放逻辑坐标；
+            # 此处不可再乘 _dpr 或平移 -origin，否则 Retina 下叠加层会放大
+            # 2 倍并偏移到页面之外（框线与文字错位、页面布满杂乱框）。
+            if self.document is not None and self.document.page_count:
+                page = self.document.page(self.page_index).rect
+                painter.setClipRect(self._pdf_to_widget(page))
             self._paint_overlays(painter, self.rect())
             painter.restore()
 
@@ -655,10 +687,6 @@ class PdfCanvas(QWidget):
         self._editor_anchor = self._widget_to_pdf(pos)
         editor = QPlainTextEdit(self)
         editor.setObjectName("pageEditor")
-        editor.setStyleSheet(
-            "background:#FFFFFF; color:#111111; border:2px solid #1473E6; "
-            "border-radius:3px; padding:2px 6px; selection-background-color:#CCE4FF;"
-        )
         editor.setPlaceholderText("输入文字…  Enter 插入，Esc 取消")
         editor.setMaximumHeight(140)
         editor.resize(300, 84)
@@ -726,10 +754,6 @@ class PdfCanvas(QWidget):
         y = max(visible.top(), min(box.y() - pad, visible.bottom() - height - 4))
         editor = _InlineTextEdit(self)
         editor.setObjectName("widgetEditor")
-        editor.setStyleSheet(
-            "background:#FFFFFF; color:#111111; border:2px solid #1473E6; "
-            "border-radius:3px; padding:1px 4px; selection-background-color:#CCE4FF;"
-        )
         editor.setPlaceholderText(placeholder)
         editor.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         editor.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -980,10 +1004,25 @@ class PdfCanvas(QWidget):
         if cell is not None and wrap_width < min_width:
             fallback = max(20.0, fitz.Rect(override).width - 4) if override is not None else natural_width
             wrap_width = max(wrap_width, fallback)
+        # 编辑框需覆盖整行文字的实际像素宽度，否则右侧会露出原 PDF 的半个字/表格线
         full_text = "\n".join(l["text"] for l in lines)
+        line_rects = [fitz.Rect(l["rect"]) for l in lines]
+        text_bbox = fitz.Rect(
+            min(r.x0 for r in line_rects),
+            min(r.y0 for r in line_rects),
+            max(r.x1 for r in line_rects),
+            max(r.y1 for r in line_rects),
+        )
+        page_w = self.document.page(self.page_index).rect.width
+        editor_rect = fitz.Rect(
+            rect.x0 - 2,
+            rect.y0 - 2,
+            min(page_w - 2, max(rect.x1 + 2, text_bbox.x1 + 4)),
+            rect.y1 + 2,
+        )
         self._open_inline_edit(
             "text",
-            self._pdf_to_widget(rect),
+            self._pdf_to_widget(editor_rect),
             "修改文字…（Enter 换行，Esc 取消）",
             full_text,
             line_rect=fitz.Rect(info["rect"]),
