@@ -160,13 +160,23 @@ def main() -> int:
     return 0
 
 
+def prepare_pkg_root(root: Path, bundle: Path = APP_BUNDLE) -> Path:
+    """准备 pkg 的 payload 根目录：必须保留 .app 后缀才能被系统识别为应用。"""
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / bundle.name
+    if sys.platform == "darwin":
+        subprocess.run(["ditto", str(bundle), str(target)], check=True)
+    else:
+        shutil.copytree(bundle, target, dirs_exist_ok=True)
+    return target
+
+
 def build_pkg(version: str, sign_identity: str) -> Path:
-    """生成双击即装的 .pkg：自动安装到 /Applications，无需任何拖拽。"""
+    """生成双击即装的 .pkg：自动安装到 /Applications/OpenPdfPad.app，无需任何拖拽。"""
     with tempfile.TemporaryDirectory(prefix="oppdf_pkg_") as tmp:
         work = Path(tmp)
         root = work / "root"
-        root.mkdir()
-        subprocess.run(["ditto", str(APP_BUNDLE), str(root / APP_NAME)], check=True)
+        prepare_pkg_root(root, APP_BUNDLE)
         component = work / "component.pkg"
         cmd = [
             "pkgbuild",

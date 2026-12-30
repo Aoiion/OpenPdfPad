@@ -122,3 +122,20 @@ def test_macos_installer_has_pkg_and_applications_link(tmp_path):
     spec.loader.exec_module(release_script)
     assert "OpenPdfPad.pkg" in release_script.PLATFORM_ASSETS["macos"]
     assert "OpenPdfPad.dmg" in release_script.PLATFORM_ASSETS["macos"]
+
+
+def test_macos_pkg_payload_keeps_app_extension(tmp_path):
+    """pkg 根目录必须安装 OpenPdfPad.app，不能装成无 .app 后缀的普通文件夹。"""
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_macos
+
+    bundle = tmp_path / "src" / "OpenPdfPad.app"
+    (bundle / "Contents").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_text("ok", encoding="utf-8")
+    root = tmp_path / "payload"
+    target = build_macos.prepare_pkg_root(root, bundle)
+    assert target.name == "OpenPdfPad.app"
+    assert (root / "OpenPdfPad.app" / "Contents" / "Info.plist").is_file()
+    assert not (root / "OpenPdfPad").exists()
