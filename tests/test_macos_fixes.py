@@ -139,3 +139,34 @@ def test_macos_pkg_payload_keeps_app_extension(tmp_path):
     assert target.name == "OpenPdfPad.app"
     assert (root / "OpenPdfPad.app" / "Contents" / "Info.plist").is_file()
     assert not (root / "OpenPdfPad").exists()
+
+
+@pytest.mark.skipif(os.sys.platform != "darwin", reason="pkgbuild 仅 macOS 可用")
+def test_macos_pkg_postinstall_fixes_bundle_relocation(tmp_path, monkeypatch):
+    """pkg 必须带 postinstall 兜底：Installer 重定向后仍把应用纠正到 /Applications。"""
+    import subprocess
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import build_macos
+
+    bundle = tmp_path / "src" / "OpenPdfPad.app"
+    (bundle / "Contents" / "MacOS").mkdir(parents=True)
+    (bundle / "Contents" / "Info.plist").write_bytes(b"plist")
+    (bundle / "Contents" / "MacOS" / "OpenPdfPad").write_bytes(b"bin")
+    pkg = tmp_path / "OpenPdfPad.pkg"
+    monkeypatch.setattr(build_macos, "APP_BUNDLE", bundle)
+    monkeypatch.setattr(build_macos, "PKG_PATH", pkg)
+    build_macos.build_pkg("0.5.3", "-")
+
+    payload = subprocess.run(["pkgutil", "--payload-files", str(pkg)], capture_output=True, text=True, check=True).stdout
+    assert "./OpenPdfPad.app/Contents/MacOS/OpenPdfPad" in payload
+    expanded = tmp_path / "expanded"
+    subprocess.run(["pkgutil", "--expand", str(pkg), str(expanded)], check=True)
+    scripts = list(expanded.rglob("postinstall"))
+    assert scripts, "pkg 必须包含 postinstall 脚本"
+    text = scripts[0].read_text(encoding="utf-8")
+    assert "/Applications/OpenPdfPad.app" in text
+    assert "ditto" in text
+    assert "lsregister" in text
+

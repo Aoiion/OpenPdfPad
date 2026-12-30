@@ -94,10 +94,45 @@ def stash_previous_outputs(extra: Path | None = None) -> None:
     print("stashed previous build:", stash)
 
 
-def register_launch_services() -> None:
-    """让 Finder 的「打开方式」立即识别本应用（失败不阻断构建）。"""
-    if Path(LSREGISTER).is_file():
-        subprocess.run([LSREGISTER, "-f", str(APP_BUNDLE)], check=False)
+def unregister_non_app_bundles() -> None:
+    """注销构建目录/临时目录/挂载 DMG 中的同 bundle ID 应用。
+
+    macOS Installer 的 bundle relocation 会扫描 LaunchServices：只要别处注册了同
+    CFBundleIdentifier 的 .app，就会把 pkg 的安装目标重定向过去，导致
+    /Applications 里看不到应用。构建脚本绝不能注册 dist/ 下的副本，并在构建结束
+    清理所有非 /Applications 的旧注册。
+    """
+    if not Path(LSREGISTER).is_file():
+        return
+    dump = subprocess.run([LSREGISTER, "-dump"], capture_output=True, text=True, check=False).stdout
+    for path in sorted(set(re.findall(r"path:\s+(.+?)\s+\(0x[0-9a-fA-F]+\)", dump))):
+        if path.endswith(f"{APP_NAME}.app") and not path.startswith("/Applications/"):
+            subprocess.run([LSREGISTER, "-u", path], check=False, capture_output=True)
+
+
+def register_installed_app() -> None:
+    """只注册 /Applications 中的正式安装副本，让 Finder「打开方式」立即识别。"""
+    installed = Path("/Applications") / f"{APP_NAME}.app"
+    if Path(LSREGISTER).is_file() and installed.is_dir():
+        subprocess.run([LSREGISTER, "-f", str(installed)], check=False, capture_output=True)
+
+
+POSTINSTALL_SCRIPT = """#!/bin/sh
+set -u
+TARGET="/Applications/OpenPdfPad.app"
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [ ! -d "$TARGET/Contents" ]; then
+  CANDIDATE=$("$LSREG" -dump 2>/dev/null | awk '/^[[:space:]]*path:/ {print $2}' \\
+    | grep '/OpenPdfPad\\.app$' | grep -v '^/Volumes/' | grep -v "^$TARGET$" | head -n 1)
+  if [ -n "$CANDIDATE" ] && [ -d "$CANDIDATE/Contents" ]; then
+    ditto "$CANDIDATE" "$TARGET" || true
+  fi
+fi
+if [ -d "$TARGET/Contents" ]; then
+  "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
+fi
+exit 0
+"""
 
 
 def main() -> int:
@@ -150,10 +185,12 @@ def main() -> int:
         subprocess.run(codesign_command(APP_BUNDLE, sign_identity), check=False, capture_output=True)
     if sign_identity != "-":
         notarize(APP_BUNDLE)
-    register_launch_services()
+    unregister_non_app_bundles()
+    register_installed_app()
 
     pkg = build_pkg(version, sign_identity)
     dmg = build_dmg(pkg)
+    unregister_non_app_bundles()
     print("built:", APP_BUNDLE)
     print("built:", pkg)
     print("built:", dmg)
@@ -177,6 +214,11 @@ def build_pkg(version: str, sign_identity: str) -> Path:
         work = Path(tmp)
         root = work / "root"
         prepare_pkg_root(root, APP_BUNDLE)
+        scripts_dir = work / "scripts"
+        scripts_dir.mkdir()
+        postinstall = scripts_dir / "postinstall"
+        postinstall.write_text(POSTINSTALL_SCRIPT, encoding="utf-8")
+        postinstall.chmod(0o755)
         component = work / "component.pkg"
         cmd = [
             "pkgbuild",
@@ -185,6 +227,7 @@ def build_pkg(version: str, sign_identity: str) -> Path:
             "--version", version,
             "--install-location", "/Applications",
             "--ownership", "recommended",
+            "--scripts", str(scripts_dir),
         ]
         if sign_identity != "-":
             cmd.extend(["--sign", sign_identity])
